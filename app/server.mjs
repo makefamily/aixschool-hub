@@ -145,7 +145,7 @@ function runCodexTurn(t, text, imgs = []) {
 }
 
 const CLAUDE_ALLOWED = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Skill', 'Task', 'TodoWrite',
-  ...['python3', 'python', 'py', 'node', 'npx', 'npm', 'ffmpeg', 'ffprobe', 'yt-dlp', 'whisper', 'ls', 'cat', 'head', 'tail', 'grep', 'find', 'wc', 'sort', 'cd', 'pwd', 'echo', 'mkdir', 'cp', 'mv', 'touch', 'sed', 'awk', 'file', 'sips', 'open', 'curl', 'unzip', 'zip', 'test', 'which', 'where', 'date',
+  ...['python3', 'python', 'py', 'node', 'npx', 'npm', 'ffmpeg', 'ffprobe', 'yt-dlp', 'whisper', 'ls', 'cat', 'head', 'tail', 'grep', 'find', 'wc', 'sort', 'cd', 'pwd', 'echo', 'mkdir', 'cp', 'mv', 'touch', 'sed', 'awk', 'file', 'sips', 'open', 'curl', 'unzip', 'zip', 'test', 'which', 'where', 'date', 'aside',
     'Get-ChildItem', 'Get-Content', 'Set-Location', 'New-Item', 'Copy-Item', 'Move-Item', 'Test-Path', 'Start-Process', 'powershell', 'pwsh'].map((c) => `Bash(${c}:*)`), 'PowerShell'];
 function runClaudeTurn(t, text, imgs = []) {
   // 학생 PC에서 Claude가 직원 스킬을 읽고 파이썬·노드 도구를 돌릴 수 있게: 허브 작업 폴더·내 자료를 열고, 일에 필요한 명령만 미리 허용(지우기·관리자 권한 같은 위험한 명령은 계속 확인 필요)

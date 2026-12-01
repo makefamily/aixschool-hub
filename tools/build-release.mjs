@@ -14,7 +14,7 @@ if (process.env.GITHUB_REF_NAME?.startsWith('v') && process.env.GITHUB_REF_NAME 
 { const conf = JSON.parse(fs.readFileSync(path.join(REPO, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8')).version; const exp = fs.readFileSync(path.join(REPO, 'tools', 'update.mjs'), 'utf8').match(/SHELL_VERSION = '([\d.]+)'/)?.[1]; if (conf !== exp) throw new Error(`앱 판 ${conf} 와 update.mjs SHELL_VERSION ${exp} 이 달라요`); }
 const want = process.argv.slice(2).length ? process.argv.slice(2) : ['mac', 'windows'];
 const OUT = path.join(REPO, 'release');
-const HUB_FILES = ['AGENTS.md', 'CLAUDE.md', 'README.md', 'app', 'skills', 'tools/lib.mjs', 'tools/setup.mjs', 'tools/skills-sync.mjs', 'tools/skill-register.mjs', 'tools/keys.mjs', 'tools/update.mjs', 'VERSION', 'docs/open-source.md'];
+const HUB_FILES = ['AGENTS.md', 'CLAUDE.md', 'README.md', 'app', 'skills', 'tools/lib.mjs', 'tools/setup.mjs', 'tools/skills-sync.mjs', 'tools/skill-register.mjs', 'tools/keys.mjs', 'tools/aside-proxy.mjs', 'tools/update.mjs', 'VERSION', 'docs/open-source.md'];
 const skip = (s) => /[\\/](__pycache__|node_modules|\.git)([\\/]|$)|\.DS_Store$|\.bak/.test(s);
 
 function stageHub(dst) {

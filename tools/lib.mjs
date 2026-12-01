@@ -62,14 +62,20 @@ export function codexEnv(home = codexHome()) {
   fs.mkdirSync(shim, { recursive: true });
   try { fs.mkdirSync(home, { recursive: true }); } catch {} // Codex는 이 폴더가 없으면 오류를 낸다
   const env = { ...process.env, CODEX_HOME: home, HOME: shim, USERPROFILE: shim };
-  // 맥: Codex 보호 구역 안에서는 키체인이 막혀 Aside가 못 돈다 → aside 를 허브 서버가 대신 돌리게 껍데기를 PATH 맨 앞에 둔다
-  if (PLATFORM === 'mac') {
+  // 맥·윈도우 모두 Codex 보호 구역 안에서는 Aside 인증(맥 키체인 · 윈도우 설치 키)이 막혀 Aside가 못 돈다(12-01 재현)
+  // → aside 를 허브 서버가 대신 돌리게 껍데기를 PATH 맨 앞에 둔다(tools/aside-proxy.mjs)
+  const proxy = path.join(REPO, 'tools', 'aside-proxy.mjs');
+  if ((PLATFORM === 'mac' || PLATFORM === 'windows') && fs.existsSync(proxy)) {
     try {
-      const bin = path.join(hubHome(), 'bin'), f = path.join(bin, 'aside');
-      const body = `#!/bin/sh\nexec "${process.execPath}" "${path.join(REPO, 'tools', 'aside-proxy.mjs')}" "$@"\n`;
+      const bin = path.join(hubHome(), 'bin');
+      const f = path.join(bin, PLATFORM === 'windows' ? 'aside.cmd' : 'aside');
+      const body = PLATFORM === 'windows'
+        ? `@echo off\r\n"${process.execPath}" "${proxy}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${proxy}" "$@"\n`;
       fs.mkdirSync(bin, { recursive: true });
-      if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== body) { fs.writeFileSync(f, body); fs.chmodSync(f, 0o755); }
-      env.PATH = [bin, ...(process.env.PATH || '').split(path.delimiter).filter((d) => d && d !== bin)].join(path.delimiter);
+      if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== body) { fs.writeFileSync(f, body); if (PLATFORM === 'mac') fs.chmodSync(f, 0o755); }
+      const pk = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH'; // 윈도우는 'Path'
+      env[pk] = [bin, ...(env[pk] || '').split(path.delimiter).filter((d) => d && d !== bin)].join(path.delimiter);
       env.AIHUB_HOME = hubHome(); env.AIHUB_REAL_HOME = os.homedir();
     } catch {}
   }
