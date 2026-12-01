@@ -61,7 +61,19 @@ export function codexEnv(home = codexHome()) {
   const shim = path.join(hubHome(), 'home-shim');
   fs.mkdirSync(shim, { recursive: true });
   try { fs.mkdirSync(home, { recursive: true }); } catch {} // Codex는 이 폴더가 없으면 오류를 낸다
-  return { ...process.env, CODEX_HOME: home, HOME: shim, USERPROFILE: shim };
+  const env = { ...process.env, CODEX_HOME: home, HOME: shim, USERPROFILE: shim };
+  // 맥: Codex 보호 구역 안에서는 키체인이 막혀 Aside가 못 돈다 → aside 를 허브 서버가 대신 돌리게 껍데기를 PATH 맨 앞에 둔다
+  if (PLATFORM === 'mac') {
+    try {
+      const bin = path.join(hubHome(), 'bin'), f = path.join(bin, 'aside');
+      const body = `#!/bin/sh\nexec "${process.execPath}" "${path.join(REPO, 'tools', 'aside-proxy.mjs')}" "$@"\n`;
+      fs.mkdirSync(bin, { recursive: true });
+      if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== body) { fs.writeFileSync(f, body); fs.chmodSync(f, 0o755); }
+      env.PATH = [bin, ...(process.env.PATH || '').split(path.delimiter).filter((d) => d && d !== bin)].join(path.delimiter);
+      env.AIHUB_HOME = hubHome(); env.AIHUB_REAL_HOME = os.homedir();
+    } catch {}
+  }
+  return env;
 }
 
 export function has(cmd) {

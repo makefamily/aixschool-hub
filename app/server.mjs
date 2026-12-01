@@ -851,6 +851,26 @@ const server = http.createServer(async (req, res) => {
       try { fs.rmSync(prof, { recursive: true, force: true }); } catch {}
       return json(res, 200, { ok: true, out: r.stdout || '' });
     }
+    // 맥 Codex 보호 구역 안에서는 키체인이 막혀 Aside 인증이 실패한다 → tools/aside-proxy.mjs 가 여기로 실행을 맡긴다.
+    // 허브 열쇠 필요. 로그인·로그아웃·업데이트·설정·계정 바꾸기는 사람이 직접 하게 막는다. 출력은 한 줄씩 흘려 보낸다.
+    if (p === '/api/aside' && req.method === 'POST' && req.headers['x-hub-token'] === conf.token) {
+      const b = await body(req); const args = Array.isArray(b.args) ? b.args.map(String) : [];
+      const cmd = args.find((x) => !x.startsWith('-'));
+      if (args.includes('--update') || ['login', 'logout', 'update', 'settings'].includes(cmd) || (cmd === 'account' && !['list', undefined].includes(args[args.indexOf('account') + 1]))) return json(res, 400, { ok: false, msg: '이 명령은 터미널에서 직접 해 주세요: aside ' + cmd });
+      const bin = asideCommand(); if (!bin) return json(res, 404, { ok: false, msg: 'Aside 프로그램을 찾지 못했어요' });
+      let cwd = hubHome(); try { if (b.cwd && fs.statSync(b.cwd).isDirectory()) cwd = b.cwd; } catch {}
+      const c = cliSpawnArgs(bin, args);
+      let child; try { child = spawn(c.cmd, c.args, { cwd, shell: c.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return json(res, 500, { ok: false, msg: String(e.message || e) }); }
+      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+      const out = (o) => { try { res.write(JSON.stringify(o) + '\n'); } catch {} };
+      child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (d) => out({ o: d })); child.stderr.on('data', (d) => out({ e: d }));
+      child.on('error', (e) => { out({ e: String(e.message || e) + '\n' }); out({ code: 1 }); res.end(); });
+      child.on('close', (code) => { out({ code: code ?? 1 }); res.end(); });
+      res.on('close', () => { if (child.exitCode === null) try { child.kill(); } catch {} });
+      try { child.stdin.end(b.stdin ? String(b.stdin) : undefined); } catch {}
+      return;
+    }
     // 연결(키): 키 값은 이 PC 금고에만. 화면에는 있음/없음만.
     if (p === '/api/connections') {
       let c = { connections: [] }; try { c = JSON.parse(fs.readFileSync(path.join(REPO, 'skills', 'connections.json'), 'utf8')); } catch {}
