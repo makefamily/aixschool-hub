@@ -1,6 +1,6 @@
 // 허브 Codex 안에서 부르는 aside 대신 실행기.
 // 맥 Codex 보호 구역(seatbelt) 안에서는 키체인을 못 열어서 Aside 인증이 "No keychain is available"로 실패한다(12-01 학생 실사례, 재현함).
-// 윈도우도 같다: 보호 구역 안에서는 Aside 설치 키를 못 연다(NCryptOpenKey 0x80090016, likim 12-01 재현).
+// 윈도우도 같다: 보호 구역 안에서는 Aside 설치 키를 못 연다(NCryptOpenKey 0x80090016, 12-01 재현).
 // 이 껍데기는 허브 Codex 실행 환경(codexEnv)에만 깔리므로, 이 PC의 허브 서버(보호 구역 밖)에 대신 실행을 맡긴다.
 // 허브 서버에 닿지 않으면 진짜 aside를 그대로 실행한다.
 // 사용: <허브 폴더>/bin/aside(맥) · aside.cmd(윈도우) 껍데기가 node tools/aside-proxy.mjs 로 부른다.
