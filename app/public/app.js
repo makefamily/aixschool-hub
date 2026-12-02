@@ -327,7 +327,7 @@ function staffView() {
   const chief = (st.staff || []).find((s) => s.chief);
   const main = (st.staff || []).filter((s) => !s.helper && !s.chief); const helpers = (st.staff || []).filter((s) => s.helper);
   const teams = [...new Set(main.map((s) => s.team || ''))];
-  // 유입·전환 두 묶음(2026-11-25 동규대표 미팅 결정). 묶음 안은 처음 쓰는 대표님에게 권하는 순서대로 번호를 붙인다.
+  // 유입·전환 두 묶음(2026-11-25 미팅 결정). 묶음 안은 처음 쓰는 대표님에게 권하는 순서대로 번호를 붙인다.
   const stages = (st.stages || []).filter((g) => main.some((s) => s.stage === g.id));
   const numCard = (s) => card(s).replace('<div class="card staff"><h4>', `<div class="card staff"><h4><span class="ord num">${s.order}</span>`).replace('</h4>', `<span class="r">${esc(s.team || '')}</span></h4>`);
   const stageHtml = (g) => { const L = main.filter((s) => s.stage === g.id).sort((a, b) => a.order - b.order); return `<div class="stagehead ${g.id === 'support' ? 'sub' : ''}"><h3>${esc(g.label)} <span class="num">${L.length}명</span></h3><p>${esc(g.desc)}</p></div><div class="staffgrid">${L.map(numCard).join('')}</div>`; };
