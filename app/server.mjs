@@ -67,7 +67,7 @@ function taskFiles(t) {
     const g = spawnSync('git', ['-C', t.cwd, 'status', '--porcelain=v1', '-uall'], { encoding: 'utf8', timeout: 8000 });
     if (g.status === 0) names = g.stdout.split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop()).slice(0, 80);
   }
-  if (!names) names = walkFiles(t.cwd);
+  if (!names || !names.length) names = walkFiles(t.cwd); // git에 바뀐 파일이 없으면(빈 목록) 맨 위 파일로
   return names.map(stat).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
 }
 // 작업 폴더 안 파일(하위 폴더 포함, 숨김·node_modules 제외, 최대 200개)
@@ -91,7 +91,38 @@ function emit(ev) { const s = `data: ${JSON.stringify(ev)}\n\n`; for (const c of
 
 // ── AI 실행 ─────────────────────────────────────────────────
 const running = new Map();
-// 허브가 꺼졌다 켜지면 돌던 AI는 이미 없다. '하는 중'으로 남은 작업을 멈춘 것으로 바꿔 둔다.
+const live = new Map(); // 태스크 id → 지금 도는 턴이 들고 있는 태스크(턴 도중 제목·표시를 바꾸면 여기에도 반영해야 끝날 때 덮어쓰지 않는다)
+const syncLive = (t, keys) => { const lv = live.get(t.id); if (lv && lv !== t) for (const k of keys) lv[k] = t[k]; };
+// 맥: AI를 따로 묶음(프로세스 그룹)으로 띄워 중단·종료 때 그 아래 프로그램까지 한 번에 끈다. 윈도우는 taskkill /T.
+const GROUP = PLATFORM !== 'windows';
+// 도는 AI의 프로세스 번호를 파일에 적어 둔다. 허브가 갑자기 꺼져(강제 종료) 정리하지 못했으면 다음에 켤 때 끈다.
+const RUN_PIDS = path.join(hubHome(), 'run-pids.json');
+const readRunPids = () => { try { return JSON.parse(fs.readFileSync(RUN_PIDS, 'utf8')); } catch { return {}; } };
+function noteRun(id, pid) { const j = readRunPids(); if (pid) j[id] = pid; else delete j[id]; try { if (Object.keys(j).length) fs.writeFileSync(RUN_PIDS, JSON.stringify(j)); else fs.rmSync(RUN_PIDS, { force: true }); } catch {} }
+function killGroupSync(pid, sig = 'SIGTERM') {
+  if (!pid) return;
+  try { if (PLATFORM === 'windows') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }); else process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
+}
+function sweepRuns() {
+  const j = readRunPids();
+  for (const [id, pid] of Object.entries(j)) {
+    const n = Number(pid); if (!n) continue;
+    try {
+      // 번호가 다른 프로그램에 다시 쓰였을 수 있다 → 명령줄이 claude·codex·aside이고(맥은 그 묶음의 대표일 때만) 끈다
+      const r = PLATFORM === 'windows'
+        ? spawnSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${n}").CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+        : spawnSync('ps', ['-o', 'pgid=,command=', '-p', String(n)], { encoding: 'utf8', timeout: 5000 });
+      const line = String(r.stdout || '').trim();
+      const ours = /claude|codex|aside/i.test(line) && (PLATFORM === 'windows' || Number(line.split(/\s+/)[0]) === n);
+      if (ours) { killGroupSync(n); console.log(`[정리] 지난번에 남은 AI 작업(${id})을 끔`); }
+    } catch {}
+  }
+  try { fs.rmSync(RUN_PIDS, { force: true }); } catch {}
+}
+sweepRuns();
+// 허브가 꺼질 때 돌던 AI도 같이 끈다(그대로 두면 화면엔 '멈췄어요'인데 뒤에서 계속 일한다)
+process.on('exit', () => { for (const r of running.values()) killGroupSync(r && r.pid); try { fs.rmSync(RUN_PIDS, { force: true }); } catch {} });
+// 허브가 꺼졌다 켜지면 돌던 AI는 위에서 껐다. '하는 중'으로 남은 작업을 멈춘 것으로 바꿔 둔다.
 for (const t of allTasks()) if (t.status === 'working') { t.status = 'done'; t.messages.push({ ts: new Date().toISOString(), role: 'warn', text: '허브가 다시 켜지면서 이 일은 멈췄어요. 이어서 하려면 다시 말을 보내 주세요.' }); writeTask(t); }
 // 스킬을 불렀으면 한 줄로 보여 준다(같은 스킬은 한 번만)
 function skillUsed(t, name) {
@@ -118,7 +149,7 @@ function runCodexTurn(t, text, imgs = []) {
   const where = t.picked ? `작업 폴더는 실제 프로젝트 폴더(${t.cwd})다. 그 폴더의 규칙 파일(AGENTS.md 등)이 있으면 따른다.` : '결과물은 지금 작업 폴더에 파일로 만든다.';
   const prefix = t.thread_id ? '' : `[AI 학교 허브] 요청한 사람: ${conf.me || '수강생'}\n${where}\n\n`;
   // 가져온 개인 Codex 대화는 원래 자리(~/.codex)에서 그대로 이어 쓴다(복사 없음)
-  const p = spawn(bin, [...pre, ...a], { cwd: t.cwd, env: t.codexPersonal ? process.env : codexEnv() });
+  const p = spawn(bin, [...pre, ...a], { cwd: t.cwd, env: t.codexPersonal ? process.env : codexEnv(), detached: GROUP });
   p.on('error', (e) => { p.spawnErr = String(e && e.code === 'ENOENT' ? 'ENOENT' : e); });
   p.stdin.on('error', () => {});
   p.stdin.end(prefix + text, 'utf8');
@@ -156,7 +187,7 @@ function runClaudeTurn(t, text, imgs = []) {
   // 사진이 있으면 글과 사진을 한 메시지(stream-json)로 넘긴다. Claude가 따로 파일을 열 필요가 없다.
   if (imgs.length) a.push('--input-format', 'stream-json');
   const c = cliSpawnArgs(claudeCommand(), a);
-  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell });
+  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP });
   p.on('error', (e) => { p.spawnErr = String(e && e.code === 'ENOENT' ? 'ENOENT' : e); });
   p.stdin.on('error', () => {});
   if (imgs.length) {
@@ -200,7 +231,7 @@ function runAsideTurn(t, text) {
   if (!bin) { setTimeout(() => finish(t.id, 1, 'Aside 프로그램을 찾지 못했어요'), 0); return { kill() {} }; }
   const a = t.thread_id ? ['session', 'resume', t.thread_id, text, '--json', '--timeout', '30m'] : ['--json', '--timeout', '30m', text];
   const c = cliSpawnArgs(bin, a);
-  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell });
+  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP });
   let out = '', err = '';
   p.stdout.setEncoding('utf8'); p.stdout.on('data', (d) => { out += d; });
   p.stderr.on('data', (d) => { err += d; });
@@ -225,7 +256,7 @@ function friendlyError(rt, err, picked = false) {
   return { kind: 'other', text: `${who}가 일을 끝내지 못했어요. 다시 보내 보거나, 내용을 조금 바꿔 보내 주세요.` };
 }
 function finish(id, code, err) {
-  const r = running.get(id); running.delete(id);
+  const r = running.get(id); running.delete(id); live.delete(id); noteRun(id, null);
   const t = readTask(id);
   t.status = code === 0 ? 'done' : 'error';
   if (r && r.stopped) { t.status = 'done'; pushMsg(t, { role: 'warn', text: '멈췄어요. 이어서 하려면 다시 말을 보내 주세요.' }); }
@@ -251,7 +282,7 @@ function tickSchedules(now = new Date()) {
     if (mins < at || mins > at + 60) continue;
     if (running.has(t.id)) continue; // 일하는 중이면 다음 확인 때
     const cur = readTask(t.id); cur.schedule = { ...cur.schedule, lastDay: ymd, lastRun: now.toISOString() }; writeTask(cur);
-    try { console.log(`[예약] ${cur.title} · ${sc.time}`); send(cur, sc.text, { internal: true, show: `[예약 ${sc.time}] ${sc.text}` }); } catch (e) { console.error('[예약 실패]', e.message); }
+    try { console.log(`[예약] ${cur.title} · ${sc.time}`); send(cur, sc.text, { internal: true, show: `[예약 ${sc.time}] ${sc.text}` }); } catch (e) { console.error('[예약 실패]', e.message); if (e.code === 'CODEX_LOGIN') try { pushMsg(cur, { role: 'warn', kind: 'login', text: `예약 ${sc.time}을 보내지 못했어요. ${e.message}` }); } catch {} }
   }
 }
 setInterval(() => { try { tickSchedules(); } catch (e) { console.error('[예약]', e.message); } }, 30_000).unref();
@@ -335,6 +366,7 @@ function saveImages(t, list) {
 
 function send(t, text, { show = null, internal = false, images = [] } = {}) {
   if (running.has(t.id)) throw new Error('이 태스크는 AI가 아직 답하는 중이에요');
+  if (t.runtime === 'codex' && !t.codexPersonal && !hubCodexReady()) throw Object.assign(new Error(CODEX_LOGIN_MSG), { code: 'CODEX_LOGIN' });
   if (images.length && t.runtime === 'aside') throw new Error('Aside 대화에는 사진을 보낼 수 없어요. Codex나 Claude 작업에서 보내 주세요');
   const intent = t.thread_id && !internal && !images.length ? handoffIntent(text) : null;
   if (intent) return { intent: 'handoff', ...intent };
@@ -344,7 +376,9 @@ function send(t, text, { show = null, internal = false, images = [] } = {}) {
   pushMsg(t, { role: 'me', text: show || r.text, who: conf.me, ...(show ? { sys: true } : {}), ...(imgs.length ? { images: imgs.map((x) => x.name) } : {}) });
   if (r.count) pushMsg(t, { role: 'warn', text: `키 같은 글자 ${r.count}곳을 가렸어요. 대화·저장소에 남기지 않았어요. 각자 금고(맥 키체인·윈도우 자격 증명 관리자)에 저장해 주세요.` });
   t.status = 'working'; writeTask(t); emit({ type: 'status', task: t.id, status: 'working' });
-  running.set(t.id, t.runtime === 'claude' ? runClaudeTurn(t, r.text, imgs) : t.runtime === 'aside' ? runAsideTurn(t, r.text) : runCodexTurn(t, r.text, imgs));
+  live.set(t.id, t);
+  const proc = t.runtime === 'claude' ? runClaudeTurn(t, r.text, imgs) : t.runtime === 'aside' ? runAsideTurn(t, r.text) : runCodexTurn(t, r.text, imgs);
+  running.set(t.id, proc); if (proc.pid && running.has(t.id)) noteRun(t.id, proc.pid);
   return { ok: true };
 }
 import { redact as maskSecrets } from '../tools/lib.mjs';
@@ -512,6 +546,9 @@ const staleFile = () => path.join(codexHome(), '.hub-login-stale');
 function codexStale() {
   try { const st = fs.statSync(staleFile()); const a = fs.statSync(path.join(codexHome(), 'auth.json')); return st.mtimeMs >= a.mtimeMs; } catch { return false; }
 }
+// 허브 Codex 로그인이 있는지 파일로 바로 본다(로그인 확인 결과를 기다리지 않음). 없으면 Codex로 맡기기를 막고 로그인으로 안내한다.
+const hubCodexReady = () => fs.existsSync(path.join(codexHome(), 'auth.json')) && !codexStale();
+const CODEX_LOGIN_MSG = 'Codex 로그인이 필요해요. 설정 › AI 로그인에서 Codex 로그인을 한 뒤 맡겨 주세요. 지금 바로 하려면 Claude로 맡겨도 돼요.';
 function markCodexStale() { try { fs.mkdirSync(codexHome(), { recursive: true }); fs.writeFileSync(staleFile(), new Date().toISOString()); } catch {} }
 function clearCodexStale() { try { fs.unlinkSync(staleFile()); } catch {} }
 // 예전 설치는 개인 Codex 로그인 파일(~/.codex/auth.json)을 허브로 복사했다. 리프레시 토큰은 한 번만 쓸 수 있어서
@@ -721,7 +758,15 @@ function startLogin(who, mode = 'browser') {
 // 주소(와 코드)가 나오거나 끝날 때까지 잠깐 기다린다
 const loginReady = (L, ms) => new Promise((resolve) => { const t0 = Date.now(); const iv = setInterval(() => { if (L.state !== 'opening' || L.child.exitCode !== null || Date.now() - t0 > ms) { clearInterval(iv); resolve(); } }, 100); });
 function killTree(p) {
-  try { if (PLATFORM === 'windows' && p.pid) spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); else p.kill(); } catch {}
+  try {
+    if (PLATFORM === 'windows' && p.pid) spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+    else if (p.pid) {
+      // 묶음 전체에 끄라고 알리고, 15초 뒤에도 남아 있으면 강제로 끈다.
+      // Claude는 자기가 띄운 명령을 따로 묶음으로 돌리고 끝날 때 스스로 정리한다(실측 2~5초) → 그 정리를 기다린 뒤에만 강제로 끈다.
+      try { process.kill(-p.pid, 'SIGTERM'); } catch { p.kill(); }
+      setTimeout(() => { try { process.kill(-p.pid, 0); process.kill(-p.pid, 'SIGKILL'); } catch {} }, 15000).unref();
+    } else p.kill();
+  } catch {}
 }
 // 이 PC의 탐색기(Finder)·터미널을 작업 폴더에서 연다
 function reveal(dir, what) {
@@ -790,12 +835,12 @@ const server = http.createServer(async (req, res) => {
   try {
     let m;
     if (p === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(': ok\n\n'); clients.add(res); req.on('close', () => clients.delete(res)); return; }
-    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude } : null });
+    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude } : { codex: hubCodexReady() ? null : false, claude: null } });
     if (p === '/api/intro' && req.method === 'POST') { const b = await body(req); conf.introSeen = b.seen !== false; saveConf(); return json(res, 200, { ok: true, seen: conf.introSeen }); }
     if (p === '/api/me' && req.method === 'POST') { const b = await body(req); conf.me = String(b.me || '').slice(0, 20); if (b.team) conf.team = b.team; saveConf(); return json(res, 200, { ok: true }); }
     if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude }); }
     if (p === '/api/search') return json(res, 200, search(url.searchParams.get('q')));
-    if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); const rt = ['claude', 'aside'].includes(b.runtime) ? b.runtime : 'codex'; if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
+    if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); const rt = ['claude', 'aside'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
     if (p === '/api/models') return json(res, 200, modelList());
     if (p === '/api/dirs') return json(res, 200, sess.dirCandidates(url.searchParams.get('q') || '', { recent: conf.recentDirs || [], exclude: hubHome() }));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/))) return json(res, 200, readTask(m[1]));
@@ -803,7 +848,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/img\/([\w.-]+)$/))) return serveFile(res, path.join(UPLOADS, m[1], m[2]));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/files$/))) return json(res, 200, taskFiles(readTask(m[1])));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/stop$/)) && req.method === 'POST') { const r = running.get(m[1]); if (!r) return json(res, 200, { ok: true, idle: true }); r.stopped = true; killTree(r); return json(res, 200, { ok: true }); }
-    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/rename$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); t.title = String(b.title || '').trim().slice(0, 60) || t.title; writeTask(t); return json(res, 200, { ok: true }); }
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/rename$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); t.title = String(b.title || '').trim().slice(0, 60) || t.title; writeTask(t); syncLive(t, ['title']); return json(res, 200, { ok: true }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/delete$/)) && req.method === 'POST') { if (running.has(m[1])) return json(res, 409, { ok: false, msg: 'AI가 일하는 중이에요. 멈춘 뒤 지워 주세요' }); fs.rmSync(tfile(m[1]), { force: true }); fs.rmSync(path.join(UPLOADS, m[1]), { recursive: true, force: true }); return json(res, 200, { ok: true }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/reveal$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); return json(res, 200, reveal(t.cwd, b.what === 'terminal' ? 'terminal' : 'folder')); }
     if (p === '/api/reveal' && req.method === 'POST') { const b = await body(req); return json(res, 200, reveal(workRoot(), b.what === 'terminal' ? 'terminal' : 'folder')); }
@@ -823,7 +868,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/my/reveal' && req.method === 'POST') { ensureMy(); return json(res, 200, reveal(myDir(), 'folder')); }
     if (p === '/api/my/interview' && req.method === 'POST') {
       ensureMy(); const a = authCache || {};
-      const t = newTask({ title: '내 자료 같이 채우기', runtime: a.codex === false && a.claude ? 'claude' : 'codex', cwd: myDir() });
+      const t = newTask({ title: '내 자료 같이 채우기', runtime: (a.codex === false || !hubCodexReady()) && a.claude !== false ? 'claude' : 'codex', cwd: myDir() });
       send(t, '내 자료 같이 채우자. 이 폴더의 about.md 와 thinking.md 빈칸을 채우려고 해. 질문을 한 번에 하나씩 해 줘(쉬운 말로, 예시 하나씩 곁들여서). 내가 답하면 내 말 그대로 해당 칸에 적고, 다 채우면 무엇을 적었는지 보여 줘. 내가 말하지 않은 내용은 지어내지 마.');
       return json(res, 200, { ok: true, task: t.id });
     }
@@ -889,7 +934,7 @@ const server = http.createServer(async (req, res) => {
       try { c = JSON.parse(fs.readFileSync(path.join(REPO, 'skills', 'connections.json'), 'utf8')).connections.find((x) => x.id === b.id); } catch {}
       if (!c) return json(res, 400, { ok: false, msg: '연결을 찾지 못했어요' });
       const a = authCache || {};
-      const t = newTask({ title: `${c.name} 연결 도와줘`, runtime: a.codex === false && a.claude ? 'claude' : 'codex' });
+      const t = newTask({ title: `${c.name} 연결 도와줘`, runtime: (a.codex === false || !hubCodexReady()) && a.claude !== false ? 'claude' : 'codex' });
       send(t, `${c.name} 연결을 처음 해 보려고 해. 나는 개발자가 아니야. 아래 순서를 한 단계씩 같이 해 줘. 공식 문서(${c.doc})를 먼저 열어 지금 화면 기준으로 어디를 누르면 되는지 쉬운 말로 알려 주고, 한 단계 끝날 때마다 내가 됐다고 하면 다음으로 가 줘. 키·토큰은 대화에 붙이지 말고 허브 설정 › 연결 › ${c.name} 칸에 직접 넣으라고 안내해 줘. 마지막에 연결이 됐는지 확인해 줘.\n\n순서:\n${(c.steps || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}`);
       return json(res, 200, { ok: true, task: t.id });
     }
@@ -902,10 +947,10 @@ const server = http.createServer(async (req, res) => {
       const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.time || '')) ? String(b.time) : null; const text = String(b.text || '').trim().slice(0, 2000);
       if (b.on && (!time || !text)) return json(res, 400, { ok: false, msg: '시각과 보낼 말을 적어 주세요' });
       t.schedule = { ...(t.schedule || {}), on: !!b.on, days: b.days === 'weekdays' ? 'weekdays' : 'daily', time: time || t.schedule?.time || '09:00', text: text || t.schedule?.text || '' };
-      writeTask(t); return json(res, 200, { ok: true, schedule: t.schedule });
+      writeTask(t); syncLive(t, ['schedule']); return json(res, 200, { ok: true, schedule: t.schedule });
     }
-    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/mark$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); const mk = ['good', 'redo'].includes(b.mark) ? b.mark : null; t.mark = mk ? { mark: mk, note: maskSecrets(String(b.note || '').slice(0, 200)).text, at: new Date().toISOString() } : null; writeTask(t); return json(res, 200, { ok: true, mark: t.mark }); }
-    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/ctx-dismiss$/)) && req.method === 'POST') { const t = readTask(m[1]); t.ctxDismissed = true; writeTask(t); return json(res, 200, { ok: true }); }
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/mark$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); const mk = ['good', 'redo'].includes(b.mark) ? b.mark : null; t.mark = mk ? { mark: mk, note: maskSecrets(String(b.note || '').slice(0, 200)).text, at: new Date().toISOString() } : null; writeTask(t); syncLive(t, ['mark']); return json(res, 200, { ok: true, mark: t.mark }); }
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/ctx-dismiss$/)) && req.method === 'POST') { const t = readTask(m[1]); t.ctxDismissed = true; writeTask(t); syncLive(t, ['ctxDismissed']); return json(res, 200, { ok: true }); }
     if ((m = p.match(/^\/files\/([\w-]+)\/(.+)$/))) { const t = readTask(m[1]); const f = path.resolve(t.cwd, m[2]); if (!f.startsWith(path.resolve(t.cwd))) { res.writeHead(403); return res.end(); } return serveFile(res, f); }
     if (p === '/api/client-log' && req.method === 'GET') { console.log('[미리보기]', String(url.searchParams.get('m') || '').slice(0, 400)); res.writeHead(204); return res.end(); }
     if (p === '/api/client-log' && req.method === 'POST') { const b = await body(req); console.log('[화면]', String(b.m || '').slice(0, 300)); return json(res, 200, { ok: true }); }

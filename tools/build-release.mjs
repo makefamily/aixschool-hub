@@ -15,6 +15,9 @@ if (process.env.GITHUB_REF_NAME?.startsWith('v') && process.env.GITHUB_REF_NAME 
 const want = process.argv.slice(2).length ? process.argv.slice(2) : ['mac', 'windows'];
 const OUT = path.join(REPO, 'release');
 const HUB_FILES = ['AGENTS.md', 'CLAUDE.md', 'README.md', 'app', 'skills', 'tools/lib.mjs', 'tools/setup.mjs', 'tools/skills-sync.mjs', 'tools/skill-register.mjs', 'tools/keys.mjs', 'tools/aside-proxy.mjs', 'tools/update.mjs', 'VERSION', 'docs/open-source.md'];
+// tools/ 에 새 파일을 만들고 위 목록에 안 넣으면 묶음에서 빠진다(0.4.6 aside-proxy 누락 사고). 빠진 게 있으면 묶음을 만들지 않는다.
+const TOOLS_NOT_SHIPPED = ['build-release.mjs']; // 묶음 만들 때만 쓰는 파일
+{ const miss = fs.readdirSync(path.join(REPO, 'tools')).filter((f) => /\.(mjs|js|cjs|ps1|sh|cmd)$/.test(f) && !TOOLS_NOT_SHIPPED.includes(f) && !HUB_FILES.includes(`tools/${f}`)); if (miss.length) throw new Error(`tools/ 의 ${miss.join(', ')} 이(가) HUB_FILES 에 없어요. 학생 묶음에 넣을 거면 HUB_FILES 에, 아니면 TOOLS_NOT_SHIPPED 에 넣어 주세요`); }
 const skip = (s) => /[\\/](__pycache__|node_modules|\.git)([\\/]|$)|\.DS_Store$|\.bak/.test(s);
 
 function stageHub(dst) {

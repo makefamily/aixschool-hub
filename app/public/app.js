@@ -170,16 +170,16 @@ const taskWl = (t) => { const [c, l] = stLabel(t.status); return `<button class=
 
 // AI 고르기: 로그인된 쪽을 기본으로, 안 된 쪽은 고를 수 없게
 function aiChoices() {
-  const a = S.st.auth; // null이면 아직 확인 중 → 둘 다 열어 둠
-  const ok = (k) => !a || a[k];
-  const def = a ? (a.codex ? 'codex' : a.claude ? 'claude' : '') : 'codex';
-  return { ok, def, none: a && !a.codex && !a.claude };
+  const a = S.st.auth; // 값이 null이면 아직 확인 중 → 열어 둠. false면 로그인 필요 → 고를 수 없게
+  const ok = (k) => !a || a[k] !== false;
+  const def = a ? (ok('codex') ? 'codex' : ok('claude') ? 'claude' : '') : 'codex';
+  return { ok, def, none: a && !ok('codex') && !ok('claude') };
 }
 function newTaskForm(where) {
   const ai = aiChoices(); const pf = S.prefill && S.prefill.where === where ? S.prefill : null;
   const opt = (k) => `<option value="${k}" ${ai.ok(k) ? '' : 'disabled'} ${ai.def === k ? 'selected' : ''}>${rtName(k)}${ai.ok(k) ? '' : ' (로그인 필요)'}</option>`;
   return `<form data-form="newtask" data-where="${where}" style="display:flex;flex-direction:column;gap:8px">
-   ${ai.none ? `<div class="warnbox">Claude·Codex 둘 다 로그인이 필요해요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : ''}
+   ${ai.none ? `<div class="warnbox">Claude·Codex 둘 다 로그인이 필요해요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : !ai.ok('codex') ? `<div class="warnbox">Codex로 맡기려면 먼저 Codex 로그인을 해 주세요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : ''}
    <div class="field"><input name="title" placeholder="작업 이름 (예: 4주차 수업 정리 덱)" value="${esc(pf?.title || '')}" required></div>
    ${attStrip('new-' + where)}<div class="field area"><textarea name="text" rows="4" placeholder="총괄 비서에게 평소 말하듯 적어 주세요. 예) 이 메모로 블로그 글이랑 스레드 2편, 카드뉴스 5장 만들어줘 · 모르는 화면은 캡처해서 붙여 넣어도 돼요">${esc(pf?.text || '')}</textarea></div>
    ${dirPicker(where)}
@@ -424,8 +424,8 @@ function sbHtml() {
   const bar = (v) => `<span class="tr"><span class="fl ${v >= 80 ? 'hi' : ''}" style="width:${Math.min(100, v)}%"></span></span>`;
   const day = (t) => { if (!t) return ''; const d = new Date(typeof t === 'number' && t < 1e12 ? t * 1000 : t); return isNaN(d) ? '' : ` · ${d.getMonth() + 1}/${d.getDate()} 다시 채워짐`; };
   const parts = [];
-  if (!a || a.codex) parts.push(u && u.weekly != null ? `<span class="mt">Codex 이번 주 ${bar(u.weekly)}<b class="num">${u.weekly}%</b> 씀${day(u.weeklyReset)}</span>` : '<span>Codex 사용량 확인 중…</span>');
-  if (!a || a.claude) parts.push(cl && (cl.weekly != null || cl.fiveHour != null) ? `<span class="mt">Claude 이번 주 ${bar(cl.weekly ?? 0)}<b class="num">${cl.weekly ?? 0}%</b> 씀${day(cl.weeklyReset)}</span>` : '<span>Claude 사용량 확인 중…</span>');
+  if (!a || a.codex !== false) parts.push(u && u.weekly != null ? `<span class="mt">Codex 이번 주 ${bar(u.weekly)}<b class="num">${u.weekly}%</b> 씀${day(u.weeklyReset)}</span>` : '<span>Codex 사용량 확인 중…</span>');
+  if (!a || a.claude !== false) parts.push(cl && (cl.weekly != null || cl.fiveHour != null) ? `<span class="mt">Claude 이번 주 ${bar(cl.weekly ?? 0)}<b class="num">${cl.weekly ?? 0}%</b> 씀${day(cl.weeklyReset)}</span>` : '<span>Claude 사용량 확인 중…</span>');
   return `${parts.join('')}<span class="sp"></span><span class="ver">AI 학교 허브${S.upd?.current && S.upd.current !== 'dev' ? ` v${esc(S.upd.current)}` : ''}</span>`;
 }
 function renderSB() { const el = $('#sb'); if (el) el.innerHTML = sbHtml(); }
@@ -585,7 +585,7 @@ document.addEventListener('submit', async (e) => {
     else if (k === 'sched') { const on = e.submitter?.value === '1'; const r = await api(`/api/tasks/${S.taskId}/schedule`, { method: 'POST', body: { on, days: d.days, time: d.time, text: d.text } }); S.task.schedule = r.schedule; await load(); toast(on ? `예약을 켰어요 · ${schedLabel(r.schedule)}` : '예약을 껐어요'); }
     else if (k === 'mark') { const mk = e.submitter?.value; if (!mk) return; const r = await api(`/api/tasks/${S.taskId}/mark`, { method: 'POST', body: { mark: mk, note: d.note || '' } }); S.task.mark = r.mark; S.markEdit = false; await load(); toast(mk === 'good' ? '잘 됐다고 남겼어요' : '다시 해야 한다고 남겼어요'); }
     else if (k === 'url') { let u = d.u.trim(); if (!u) return; if (!/^(https?:|\/)/.test(u)) u = /\.\w{1,5}$/.test(u) && !/^www\./.test(u) && S.files.some((x) => x.name === u) ? fileUrl(u) : 'https://' + u; await setPreview(u); render(); }
-    else if (k === 'me') { await api('/api/me', { method: 'POST', body: d }); await load(); const a = S.st.auth; if (a && !a.codex && !a.claude) { S.view = 'settings'; S.setTab = 'ai'; S.pane = 'page'; render(); loadSetTab(); toast('먼저 AI 로그인을 해 주세요'); } else toast('오늘 탭의 새로 맡기기에서 첫 일을 맡겨 보세요'); }
+    else if (k === 'me') { await api('/api/me', { method: 'POST', body: d }); await load(); const a = S.st.auth; if (a && a.codex === false && a.claude === false) { S.view = 'settings'; S.setTab = 'ai'; S.pane = 'page'; render(); loadSetTab(); toast('먼저 AI 로그인을 해 주세요'); } else toast('오늘 탭의 새로 맡기기에서 첫 일을 맡겨 보세요'); }
     else if (k === 'authcode') { if (!d.code.trim()) return toast('코드를 붙여 넣어 주세요'); const r = await api(`/api/auth/${f.dataset.who}/code`, { method: 'POST', body: { code: d.code } }); toast(r.msg); }
     else if (k === 'key') { if (!d.value.trim()) return toast('키를 붙여 넣어 주세요'); await api('/api/connections/key', { method: 'POST', body: { name: d.name, value: d.value } }); f.reset(); S.conns = await api('/api/connections'); render(); toast('이 PC 금고에 저장했어요'); }
     else if (k === 'register') { const names = [...f.querySelectorAll('input[name=n]:checked')].map((x) => x.value); if (!names.length) return toast('넣을 스킬을 골라 주세요'); toast('허브에 넣는 중…'); const r = await api('/api/skills/register', { method: 'POST', body: { names } }); toast(r.ok ? `${names.length}개를 허브에 넣었어요` : '넣지 못했어요'); S.scan = await api('/api/skills/scan', { method: 'POST' }); render(); }
