@@ -129,6 +129,7 @@ const X_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" strok
 function updCardHtml() {
   const u = S.upd; if (!u) return '';
   if (u.updating) return `<div class="updcard" role="status" aria-live="polite" aria-label="업데이트하는 중"><div class="uc-head"><h3>업데이트하는 중</h3></div><p>${esc(u.updating)}</p><div class="uc-bar"><i></i></div><p class="uc-sub">끝나면 화면이 저절로 새로 열려요.</p></div>`;
+  if (u.waiting) return `<div class="updcard" role="status" aria-live="polite" aria-label="업데이트 기다리는 중"><div class="uc-head"><h3>업데이트 기다리는 중</h3></div><p>하는 중인 일이 끝나면 업데이트할게요.</p><p class="uc-sub">대화는 끊기지 않아요. 끝나면 저절로 새 버전으로 바꿔요.</p></div>`;
   if (!u.available || S.updHide === u.latest) return '';
   const notes = (u.notes || '').trim();
   return `<div class="updcard" role="complementary" aria-live="polite" aria-label="새 버전 알림"><div class="uc-head"><h3>새 버전이 나왔어요</h3><button class="uc-x" data-act="updlater" aria-label="나중에 하기" title="나중에">${X_SVG}</button></div><p>AI 학교 허브 <span class="num">v${esc(u.latest)}</span>을 받을 수 있어요.</p><p class="uc-sub">누르면 새 버전으로 바꾸고 저절로 다시 켜져요. 맡긴 일과 대화는 그대로 남아요.</p>${notes && S.updNotes ? `<div class="uc-notes">${esc(notes)}</div>` : ''}${notes ? `<button class="uc-link" data-act="updnotes">${S.updNotes ? '바뀐 내용 접기' : '바뀐 내용 보기'}</button>` : ''}<button class="btn pri uc-go" data-act="update">업데이트</button></div>`;
@@ -485,7 +486,7 @@ document.addEventListener('click', async (e) => {
   const a = b.dataset.act;
   try {
     if (a === 'go') { S.view = b.dataset.v; if (S.view === 'work') S.pane = S.task ? S.pane : 'list'; if (S.view === 'settings') { S.pane = 'nav'; loadSetTab(); } if (S.view === 'staff' && !S.staff) { S.staff = await api('/api/staff'); S.oss = await api('/api/open-source').catch(() => []); } if (S.view === 'today') S.my = await api('/api/my').catch(() => S.my); render(); }
-    else if (a === 'update') { await api('/api/update', { method: 'POST' }); S.upd.updating = '시작'; render(); }
+    else if (a === 'update') { const r = await api('/api/update', { method: 'POST' }); if (r.waiting) S.upd.waiting = true; else S.upd.updating = '시작'; render(); }
     else if (a === 'updlater') { // 살짝 흐려진 뒤 사라진다
       const c = $('#updpop .updcard'); const off = () => { S.updHide = S.upd?.latest; render(); };
       if (c && !matchMedia('(prefers-reduced-motion: reduce)').matches) { c.classList.add('out'); setTimeout(off, 150); } else off();
@@ -610,9 +611,10 @@ es.onmessage = async (m) => {
   if (ev.type === 'msg' && ev.task === S.taskId && S.task) { S.task.messages.push(ev.msg); if (ev.msg.kind === 'file' || ev.msg.text?.startsWith('파일')) S.files = await api(`/api/tasks/${S.taskId}/files`); render(); }
   if (ev.type === 'status') { await load(); if (ev.task === S.taskId && ev.status !== 'working') { S.files = await api(`/api/tasks/${S.taskId}/files`); const h = S.files.find((f) => /\.html?$/i.test(f.name)); if (h && !S.previewSrc) await setPreview(fileUrl(h.name)); render(); loadUsage(); } }
   if (ev.type === 'update') {
-    if (ev.step === 'fail') { if (S.upd) S.upd.updating = null; render(); toast(`업데이트하지 못했어요. ${ev.msg || ''}`); }
+    if (ev.step === 'fail') { if (S.upd) { S.upd.updating = null; S.upd.waiting = false; } render(); toast(`업데이트하지 못했어요. ${ev.msg || ''}`); }
     else if (ev.step === 'restart') { if (S.upd) S.upd.updating = '다시 켜는 중'; render(); waitRestart(ev.version); }
-    else { if (S.upd) S.upd.updating = ev.step; render(); }
+    else if (ev.step === 'wait') { if (S.upd) S.upd.waiting = true; render(); }
+    else { if (S.upd) { S.upd.waiting = false; S.upd.updating = ev.step; } render(); }
   }
   if (ev.type === 'login') { const done = ev.login?.state === 'done'; S.login[ev.who] = done ? null : ev.login; if (done) toast('로그인됐어요'); if (S.view === 'settings' && S.setTab === 'ai') { const f = document.activeElement?.form?.dataset?.form === 'authcode'; const v = $('[data-form=authcode] input')?.value; render(); const i = $('[data-form=authcode] input'); if (i && v) { i.value = v; if (f) i.focus(); } } }
   if (ev.type === 'auth') { api('/api/models').then((m) => { S.models = m; }).catch(() => {}); if (S.st) { S.st.auth = { codex: ev.codex, claude: ev.claude }; if (S.view === 'settings' && S.setTab === 'ai') { try { S.auth = await api('/api/auth'); syncLogin(); } catch {} } else S.auth = null; render(); } } // 화면을 비우지 않고 새 상태로 바꾼다
@@ -632,7 +634,7 @@ async function checkUpdate() { try { S.upd = await api('/api/update'); render();
 async function waitRestart(v) {
   for (let i = 0; i < 80; i++) {
     await new Promise((r) => setTimeout(r, 1500));
-    try { const u = await (await fetch('/api/update')).json(); if (u.current === v) { location.reload(); return; } } catch {}
+    try { const u = await (await fetch('/api/update')).json(); if (u.current === v) { if (S.view === 'work' && S.taskId && !S.split) location.hash = `task=${S.taskId}&side=${S.sideTab}`; location.reload(); return; } } catch {}
   }
   toast('다시 켜지지 않았어요. 앱을 껐다 켜 주세요');
 }

@@ -267,11 +267,13 @@ function finish(id, code, err) {
   try { syncMyStaff(); } catch (e) { console.error('[내 직원]', e.message); }
   const fn = afterTurn.get(id); if (fn) { afterTurn.delete(id); try { fn(code); } catch (e) { console.error('[이어가기 오류]', e); } }
   if (restartPending && !running.size) setTimeout(() => maybeRestart('기다리던 작업 끝남'), 1000);
+  if (updateWait && !busy()) setTimeout(tryUpdate, 1000); // 기다리던 업데이트를 이어서
 }
 
 // ── 예약해서 보내기: 허브가 켜져 있는 동안 30초마다 확인 ──
 // 정한 시각부터 1시간 안에만 보낸다(그보다 늦게 켜졌으면 그날은 건너뜀). 하루 한 번.
 function tickSchedules(now = new Date()) {
+  if (updating) return; // 업데이트로 다시 켜지는 중엔 새 일을 시작하지 않는다(다시 켜진 서버가 이어서 확인)
   const ymd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const wd = now.getDay(); const mins = now.getHours() * 60 + now.getMinutes();
   for (const t of allTasks()) {
@@ -366,6 +368,7 @@ function saveImages(t, list) {
 
 function send(t, text, { show = null, internal = false, images = [] } = {}) {
   if (running.has(t.id)) throw new Error('이 태스크는 AI가 아직 답하는 중이에요');
+  if (updating) throw new Error('허브를 업데이트하는 중이에요. 다시 켜진 뒤에 보내 주세요');
   if (t.runtime === 'codex' && !t.codexPersonal && !hubCodexReady()) throw Object.assign(new Error(CODEX_LOGIN_MSG), { code: 'CODEX_LOGIN' });
   if (images.length && t.runtime === 'aside') throw new Error('Aside 대화에는 사진을 보낼 수 없어요. Codex나 Claude 작업에서 보내 주세요');
   const intent = t.thread_id && !internal && !images.length ? handoffIntent(text) : null;
@@ -853,14 +856,12 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/reveal$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); return json(res, 200, reveal(t.cwd, b.what === 'terminal' ? 'terminal' : 'folder')); }
     if (p === '/api/reveal' && req.method === 'POST') { const b = await body(req); return json(res, 200, reveal(workRoot(), b.what === 'terminal' ? 'terminal' : 'folder')); }
     // 업데이트: 확인(앱 열 때) · 적용(버튼). 적용이 끝나면 새 코드로 서버를 다시 켠다
-    if (p === '/api/update' && req.method === 'GET') return json(res, 200, { ...(await upd.check(url.searchParams.get('force') === '1')), updating: updating || null });
+    if (p === '/api/update' && req.method === 'GET') return json(res, 200, { ...(await upd.check(url.searchParams.get('force') === '1')), updating: updating || null, waiting: updateWait });
     if (p === '/api/update' && req.method === 'POST') {
       if (updating) return json(res, 409, { ok: false, msg: '이미 업데이트하는 중이에요' });
-      if (running.size) return json(res, 409, { ok: false, msg: 'AI가 일하는 중이에요. 끝난 뒤에 업데이트해 주세요' });
-      updating = '시작';
-      const step = (t) => { updating = t; console.log(`[업데이트] ${t}`); emit({ type: 'update', step: t }); };
-      upd.apply(step).then((v) => { step(`v${v} 적용 끝, 다시 켜는 중`); emit({ type: 'update', step: 'restart', version: v }); setTimeout(restartSelf, 600); })
-        .catch((e) => { updating = null; console.error('[업데이트 실패]', e); emit({ type: 'update', step: 'fail', msg: String(e.message || e) }); });
+      // AI가 하는 중인 일이 있으면 끊지 않는다. 다 끝나면(finish) 이어서 업데이트한다.
+      if (busy()) { updateWait = true; console.log('[업데이트] 하는 중인 일이 끝나면 시작'); emit({ type: 'update', step: 'wait' }); return json(res, 200, { ok: true, waiting: true }); }
+      startUpdate();
       return json(res, 200, { ok: true });
     }
     // 내 자료 채운 정도
@@ -971,7 +972,9 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/learn/scan' && req.method === 'POST') {
       if (!conf.learnConsent) return json(res, 403, { ok: false, msg: '자동 점검에 먼저 동의해 주세요' });
       const b = await body(req);
-      learn.scan({ hub: hubHome(), repo: REPO, days: Number(b.days || 7), me: conf.me }).then((r) => emit({ type: 'learn', ...r })).catch((e) => emit({ type: 'learn', ok: false, msg: String(e) }));
+      if (updating) return json(res, 409, { ok: false, msg: '허브를 업데이트하는 중이에요. 다시 켜진 뒤에 눌러 주세요' });
+      scanning++;
+      learn.scan({ hub: hubHome(), repo: REPO, days: Number(b.days || 7), me: conf.me }).then((r) => emit({ type: 'learn', ...r })).catch((e) => emit({ type: 'learn', ok: false, msg: String(e) })).finally(() => { scanning--; if (updateWait && !busy()) setTimeout(tryUpdate, 1000); });
       return json(res, 200, { ok: true, started: true });
     }
     if (p === '/api/learn/decide' && req.method === 'POST') {
@@ -1029,6 +1032,18 @@ const server = http.createServer(async (req, res) => {
 // 예전에는 '화면 연결이 1분 없으면' 꺼졌는데, 절전·와이파이 변경으로 연결이 잠깐 끊겨도 서버가 꺼져
 // 창에 '127.0.0.1 연결 거부'가 남았다(2026-11-27). 앱이 살아 있는 동안은 서버를 끄지 않는다.
 let updating = null;
+// ── 업데이트 교대: 하는 중인 일(대화 턴·자동 점검)이 하나도 없을 때만 새 판을 깔고 서버를 바꾼다 ──
+// 서버가 꺼질 때 돌던 AI를 끄는 정리(E1)가 업데이트에서 대화를 끊지 않게, 끄기 전에 남은 일이 없는지 다시 본다.
+// 대화 기록(tasks·codex-home/sessions·~/.claude/projects)은 hub/ 밖이라 업데이트가 건드리지 않는다.
+let updateWait = false, scanning = 0;
+function busy() { return running.size + scanning; }
+function startUpdate() {
+  updateWait = false; updating = '시작';
+  const step = (t) => { updating = t; console.log(`[업데이트] ${t}`); emit({ type: 'update', step: t }); };
+  upd.apply(step).then((v) => { step(`v${v} 적용 끝, 다시 켜는 중`); emit({ type: 'update', step: 'restart', version: v }); setTimeout(restartSelf, 600); })
+    .catch((e) => { updating = null; console.error('[업데이트 실패]', e); emit({ type: 'update', step: 'fail', msg: String(e.message || e) }); });
+}
+function tryUpdate() { if (updateWait && !updating && !busy()) startUpdate(); }
 // 앱 프로세스 번호: 앱이 직접 켠 서버면 부모가 앱이다. 다시 켠 서버는 물려받은 번호를 쓴다.
 const APP_PID = process.env.AIHUB_IDLE_EXIT ? Number(process.env.AIHUB_APP_PID) || 0 : process.ppid;
 const APP_EXE = 'aixschool-hub';
@@ -1047,6 +1062,7 @@ function appAlive() {
   } catch { return true; }
 }
 function restartSelf() {
+  if (busy()) { console.log('[업데이트] 하는 중인 일이 있어 끝난 뒤 다시 켬'); setTimeout(restartSelf, 2000); return; }
   const log = fs.openSync(path.join(hubHome(), 'hub.log'), 'a');
   const c = spawn(process.execPath, [path.join(REPO, 'app', 'server.mjs')], { cwd: REPO, env: { ...process.env, AIHUB_HOME: hubHome(), AIHUB_IDLE_EXIT: '1', AIHUB_APP_PID: APP_PID ? String(APP_PID) : '' }, detached: true, stdio: ['ignore', log, log], windowsHide: true });
   c.unref();
