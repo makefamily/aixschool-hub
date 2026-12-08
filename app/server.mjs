@@ -149,7 +149,7 @@ function runCodexTurn(t, text, imgs = []) {
   const where = t.picked ? `작업 폴더는 실제 프로젝트 폴더(${t.cwd})다. 그 폴더의 규칙 파일(AGENTS.md 등)이 있으면 따른다.` : '결과물은 지금 작업 폴더에 파일로 만든다.';
   const prefix = t.thread_id ? '' : `[AI 학교 허브] 요청한 사람: ${conf.me || '수강생'}\n${where}\n\n`;
   // 가져온 개인 Codex 대화는 원래 자리(~/.codex)에서 그대로 이어 쓴다(복사 없음)
-  const p = spawn(bin, [...pre, ...a], { cwd: t.cwd, env: t.codexPersonal ? process.env : codexEnv(), detached: GROUP });
+  const p = spawn(bin, [...pre, ...a], { cwd: t.cwd, env: t.codexPersonal ? process.env : codexEnv(), detached: GROUP, windowsHide: true });
   p.on('error', (e) => { p.spawnErr = String(e && e.code === 'ENOENT' ? 'ENOENT' : e); });
   p.stdin.on('error', () => {});
   p.stdin.end(prefix + text, 'utf8');
@@ -187,7 +187,7 @@ function runClaudeTurn(t, text, imgs = []) {
   // 사진이 있으면 글과 사진을 한 메시지(stream-json)로 넘긴다. Claude가 따로 파일을 열 필요가 없다.
   if (imgs.length) a.push('--input-format', 'stream-json');
   const c = cliSpawnArgs(claudeCommand(), a);
-  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP });
+  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP, windowsHide: true });
   p.on('error', (e) => { p.spawnErr = String(e && e.code === 'ENOENT' ? 'ENOENT' : e); });
   p.stdin.on('error', () => {});
   if (imgs.length) {
@@ -231,7 +231,7 @@ function runAsideTurn(t, text) {
   if (!bin) { setTimeout(() => finish(t.id, 1, 'Aside 프로그램을 찾지 못했어요'), 0); return { kill() {} }; }
   const a = t.thread_id ? ['session', 'resume', t.thread_id, text, '--json', '--timeout', '30m'] : ['--json', '--timeout', '30m', text];
   const c = cliSpawnArgs(bin, a);
-  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP });
+  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP, windowsHide: true });
   let out = '', err = '';
   p.stdout.setEncoding('utf8'); p.stdout.on('data', (d) => { out += d; });
   p.stderr.on('data', (d) => { err += d; });
@@ -482,7 +482,7 @@ function claudeProbe(force) {
   if (!force && usageCache.claude && Date.now() - usageCache.claude.at < 30 * 60_000) return Promise.resolve(usageCache.claude);
   clProbe = new Promise((resolve) => {
     let p;
-    try { const c = cliSpawnArgs(claudeCommand(), ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'haiku', '--tools', '', '--setting-sources', '']); p = spawn(c.cmd, c.args, { cwd: hubHome(), shell: c.shell }); }
+    try { const c = cliSpawnArgs(claudeCommand(), ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'haiku', '--tools', '', '--setting-sources', '']); p = spawn(c.cmd, c.args, { cwd: hubHome(), shell: c.shell, windowsHide: true }); }
     catch { clProbe = null; return resolve(usageCache.claude); }
     p.stdin.end('ok', 'utf8');
     let buf = '';
@@ -498,7 +498,7 @@ function codexUsage() {
   if (Date.now() - usageCache.codex.at < 60_000 && usageCache.codex.data) return Promise.resolve(usageCache.codex.data);
   return new Promise((resolve) => {
     const [bin, pre] = codexCommand();
-    const p = spawn(bin, [...pre, 'app-server'], { env: codexEnv() });
+    const p = spawn(bin, [...pre, 'app-server'], { env: codexEnv(), windowsHide: true });
     let out = '', done = false;
     const end = (v) => { if (done) return; done = true; try { p.kill(); } catch {} resolve(v); };
     p.stdout.setEncoding('utf8');
