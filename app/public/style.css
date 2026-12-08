@@ -383,3 +383,17 @@ details.more{margin-top:6px}details.more>summary{min-height:24px;padding:2px 0;f
 .seg2 button{height:26px;padding:0 10px;font-size:12px;color:var(--ink3);background:var(--card)}
 .seg2 button.on{background:var(--raised);color:var(--ink);font-weight:500}
 .seg2 button+button{border-left:1px solid var(--line)}
+/* 목록 줄마다 지우기: 줄에 마우스를 올리면 오른쪽에 X, 누르면 바로 아래에 지우기 두 가지 */
+.rw{position:relative}
+.rw>.row{padding-right:34px}
+.rdel{position:absolute;top:6px;right:4px;width:26px;height:26px;border-radius:var(--r-ctl);display:grid;place-items:center;color:var(--ink3);opacity:0}
+.rw:hover>.rdel,.rw:focus-within>.rdel,.rdel[aria-expanded="true"]{opacity:1}
+.rdel:hover{background:var(--line);color:var(--ink)}
+@media (hover:none){.rdel{opacity:.7}}
+.rdm{margin:2px 0 8px;padding:10px;border-radius:var(--r-ctl);background:var(--raised)}
+.rdm .acts{margin:0;flex-wrap:wrap}
+.rdm .crumb{margin:8px 0 0}
+/* 오른쪽 아래 판 번호: 누르면 새 버전 확인 */
+button.ver{font-size:inherit;color:inherit;padding:0 4px;border-radius:4px;text-decoration:underline dotted;text-underline-offset:3px}
+button.ver:hover{color:var(--ink)}
+button.ver:disabled{cursor:default;text-decoration:none}

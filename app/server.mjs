@@ -909,13 +909,58 @@ function serveFile(res, file) {
   res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache' });
   fs.createReadStream(file).pipe(res);
 }
-function authed(req) { const ip = req.socket.remoteAddress || ''; return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'; }
+// ── 폰 열쇠 ─────────────────────────────────────────────────
+// 폰(집 밖)에서 허브를 열 때 쓰는 열쇠. hub.json의 token과 따로 둔다(AI가 hub.json을 읽을 수 있다 — tools/keys.mjs fetchKey).
+// 파일에는 해시만 남긴다. 열쇠 원문은 만들 때 한 번만 PC 화면에 보여 주고, 잃어버리면 새로 만든다(이전 열쇠는 바로 못 씀).
+const PHONE = path.join(hubHome(), 'phone.json');
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+let phone = {}; try { phone = JSON.parse(fs.readFileSync(PHONE, 'utf8').replace(/^﻿/, '')); } catch {}
+const savePhone = () => fs.writeFileSync(PHONE, JSON.stringify(phone, null, 2));
+function phoneKeyNew() { const k = crypto.randomBytes(24).toString('base64url'); phone = { ...phone, hash: sha(k), created: new Date().toISOString() }; savePhone(); return k; }
+function phoneOff() { phone = { ...phone, hash: '', created: '' }; savePhone(); }
+function phoneKeyOk(req) {
+  if (!phone.hash) return false;
+  const cookie = String(req.headers.cookie || '').split(';').map((x) => x.trim()).find((x) => x.startsWith('aihub_phone='));
+  const k = req.headers['x-phone-key'] || (cookie ? decodeURIComponent(cookie.slice(12)) : '');
+  if (!k) return false;
+  const a = Buffer.from(sha(k), 'hex'), b = Buffer.from(phone.hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+// 이 PC 안에서 연 화면인가. 터널(Cloudflare 등)은 PC 안의 프로그램이 대신 접속하므로 주소만 보면 PC로 보인다 →
+// 주소가 루프백이고, Host가 127.0.0.1·localhost이고, 중계 표시(전달 헤더)가 없을 때만 PC로 본다. 나머지는 전부 원격.
+const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const RELAY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'forwarded', 'cf-connecting-ip', 'cf-ray', 'cf-access-jwt-assertion', 'tailscale-user-login'];
+function isLocal(req) {
+  const ip = req.socket.remoteAddress || '';
+  if (!(ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1')) return false;
+  if (!LOCAL_HOSTS.has(String(req.headers.host || '').toLowerCase())) return false;
+  return !RELAY_HEADERS.some((h) => req.headers[h] !== undefined);
+}
+// 원격으로 받을 주소(Host). 연결 방식을 정한 뒤(2단계) 채운다. 비어 있으면 원격은 모두 막힌다.
+const remoteHosts = () => new Set((phone.hosts || []).map((h) => String(h).toLowerCase()));
+function authed(req) { return isLocal(req) || (remoteHosts().has(String(req.headers.host || '').toLowerCase()) && phoneKeyOk(req)); }
+// 폰(원격)에서는 막는 일. PC 앞에서 사람이 직접 해야 하는 것만 막고 나머지는 PC와 같게 둔다.
+// 대화 본문에 따라 막는 것(임의 폴더 작업, 데이터까지 전체 지우기)은 각 처리 안에서 본다.
+const REMOTE_BLOCK = [
+  [/^\/api\/keys\//, null, 'AI 전용 열쇠 통로'],
+  [/^\/api\/(browser|aside)$/, null, 'AI 전용 통로'],
+  [/^\/api\/connections\/key$/, 'POST', '키 저장·삭제'],
+  [/^\/api\/auth\/(codex|claude|antigravity)\//, 'POST', 'AI 로그인·로그아웃·설치'],
+  [/^\/api\/update$/, 'POST', '업데이트 적용'],
+  [/^\/api\/dirs$/, null, '폴더 찾아보기'],
+  [/^\/api\/(tasks\/[\w-]+\/|my\/)?reveal$/, 'POST', '폴더·터미널 열기'],
+  [/^\/api\/skills\/register$/, 'POST', '스킬 등록'],
+  [/^\/api\/learn\/decide$/, 'POST', '규칙 반영'],
+  [/^\/api\/phone(\/|$)/, null, '폰 열쇠 관리'],
+];
+function remoteBlocked(req, p) { const r = REMOTE_BLOCK.find(([re, method]) => re.test(p) && (!method || req.method === method)); return r ? r[2] : null; }
+const PC_ONLY = (what) => `${what}은(는) PC에서 해 주세요`;
 // 다른 사이트가 브라우저를 거쳐 이 PC의 허브를 부르지 못하게 한다: 주소(Host)가 이 허브가 아니거나, 다른 출처(Origin)에서 온 요청은 받지 않는다.
 function sameSite(req, p) {
-  const ok = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+  const ok = new Set([...LOCAL_HOSTS, ...remoteHosts()]);
   if (!ok.has(String(req.headers.host || '').toLowerCase())) return false;
   const o = req.headers.origin;
-  if (o !== undefined && !ok.has(String(o).toLowerCase().replace(/^http:\/\//, ''))) return false;
+  if (o !== undefined && !ok.has(String(o).toLowerCase().replace(/^https?:\/\//, ''))) return false;
   const s = req.headers['sec-fetch-site'];
   if (s && s !== 'same-origin' && s !== 'none' && p.startsWith('/api/')) return false;
   return true;
@@ -931,6 +976,8 @@ const server = http.createServer(async (req, res) => {
   const p = decodeURIComponent(url.pathname);
   if (!authed(req)) { res.writeHead(403); return res.end('이 PC 안에서만 열려요'); }
   if (!sameSite(req, p)) { res.writeHead(403); return res.end('허브 화면에서만 쓸 수 있어요'); }
+  const remote = !isLocal(req);
+  if (remote) { const why = remoteBlocked(req, p); if (why) return json(res, 403, { ok: false, code: 'PC_ONLY', msg: PC_ONLY(why) }); }
   try {
     let m;
     if (p === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(': ok\n\n'); clients.add(res); req.on('close', () => clients.delete(res)); return; }
@@ -939,7 +986,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/me' && req.method === 'POST') { const b = await body(req); conf.me = String(b.me || '').slice(0, 20); if (b.team) conf.team = b.team; saveConf(); return json(res, 200, { ok: true }); }
     if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude }); }
     if (p === '/api/search') return json(res, 200, search(url.searchParams.get('q')));
-    if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); const rt = ['claude', 'aside', 'antigravity'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
+    if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); if (remote && b.cwd && !(conf.recentDirs || []).some((x) => x.path === sess.expandDir(String(b.cwd)))) return json(res, 403, { ok: false, code: 'PC_ONLY', msg: '폰에서는 최근에 쓴 폴더만 고를 수 있어요. 새 폴더는 PC에서 한 번 열어 주세요' }); const rt = ['claude', 'aside', 'antigravity'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
     if (p === '/api/models') return json(res, 200, modelList());
     if (p === '/api/dirs') return json(res, 200, sess.dirCandidates(url.searchParams.get('q') || '', { recent: conf.recentDirs || [], exclude: hubHome() }));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/))) return json(res, 200, readTask(m[1]));
@@ -950,7 +997,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/rename$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); t.title = String(b.title || '').trim().slice(0, 60) || t.title; writeTask(t); syncLive(t, ['title']); return json(res, 200, { ok: true }); }
     // 지우기 두 가지: 목록에서만(결과물 남김) / 데이터까지(허브가 만든 작업 폴더·붙인 사진·허브 쪽 AI 대화 기록까지). 내가 고른 실제 폴더는 어느 쪽이든 건드리지 않는다.
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/delete$/)) && req.method === 'POST') { const b = await body(req).catch(() => ({})); if (running.has(m[1])) return json(res, 409, { ok: false, msg: 'AI가 일하는 중이에요. 멈춘 뒤 지워 주세요' }); removeTask(m[1], !!b.data); return json(res, 200, { ok: true }); }
-    if (p === '/api/tasks-clear' && req.method === 'POST') { const b = await body(req).catch(() => ({})); let n = 0, skip = 0; for (const t of allTasks()) { if (running.has(t.id)) { skip++; continue; } removeTask(t.id, !!b.data); n++; } return json(res, 200, { ok: true, n, skip, msg: `${n}개를 지웠어요${skip ? ` · AI가 일하는 중인 ${skip}개는 남겼어요` : ''}` }); }
+    if (p === '/api/tasks-clear' && req.method === 'POST') { const b = await body(req).catch(() => ({})); if (remote && b.data) return json(res, 403, { ok: false, code: 'PC_ONLY', msg: PC_ONLY('데이터까지 전체 지우기') }); let n = 0, skip = 0; for (const t of allTasks()) { if (running.has(t.id)) { skip++; continue; } removeTask(t.id, !!b.data); n++; } return json(res, 200, { ok: true, n, skip, msg: `${n}개를 지웠어요${skip ? ` · AI가 일하는 중인 ${skip}개는 남겼어요` : ''}` }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/reveal$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); return json(res, 200, reveal(t.cwd, b.what === 'terminal' ? 'terminal' : 'folder')); }
     if (p === '/api/reveal' && req.method === 'POST') { const b = await body(req); return json(res, 200, reveal(workRoot(), b.what === 'terminal' ? 'terminal' : 'folder')); }
     // 업데이트: 확인(앱 열 때) · 적용(버튼). 적용이 끝나면 새 코드로 서버를 다시 켠다
@@ -962,6 +1009,10 @@ const server = http.createServer(async (req, res) => {
       startUpdate();
       return json(res, 200, { ok: true });
     }
+    // 폰 열쇠: PC에서만(원격은 위 REMOTE_BLOCK에서 막힘). 새로 만들면 이전 열쇠는 바로 못 쓴다.
+    if (p === '/api/phone' && req.method === 'GET') return json(res, 200, { on: !!phone.hash, created: phone.created || '', hosts: phone.hosts || [] });
+    if (p === '/api/phone/key' && req.method === 'POST') return json(res, 200, { ok: true, key: phoneKeyNew() });
+    if (p === '/api/phone/off' && req.method === 'POST') { phoneOff(); return json(res, 200, { ok: true }); }
     // 내 자료 채운 정도
     if (p === '/api/my') return json(res, 200, myStatus());
     if (p === '/api/my/reveal' && req.method === 'POST') { ensureMy(); return json(res, 200, reveal(myDir(), 'folder')); }

@@ -130,6 +130,7 @@ function updCardHtml() {
   const u = S.upd; if (!u) return '';
   if (u.updating) return `<div class="updcard" role="status" aria-live="polite" aria-label="업데이트하는 중"><div class="uc-head"><h3>업데이트하는 중</h3></div><p>${esc(u.updating)}</p><div class="uc-bar"><i></i></div><p class="uc-sub">끝나면 화면이 저절로 새로 열려요.</p></div>`;
   if (u.waiting) return `<div class="updcard" role="status" aria-live="polite" aria-label="업데이트 기다리는 중"><div class="uc-head"><h3>업데이트 기다리는 중</h3></div><p>하는 중인 일이 끝나면 업데이트할게요.</p><p class="uc-sub">대화는 끊기지 않아요. 끝나면 저절로 새 버전으로 바꿔요.</p></div>`;
+  if (S.updLatest) return `<div class="updcard" role="status" aria-live="polite" aria-label="새 버전 확인"><div class="uc-head"><h3>${S.updLatest === 'ok' ? '지금 최신 버전이에요' : '새 버전을 확인하지 못했어요'}</h3><button class="uc-x" data-act="updok" aria-label="닫기" title="닫기">${X_SVG}</button></div><p>${S.updLatest === 'ok' ? `AI 학교 허브 <span class="num">v${esc(u.current)}</span>을 쓰고 있어요.` : '인터넷 연결을 확인하고 다시 눌러 주세요.'}</p></div>`;
   if (!u.available || S.updHide === u.latest) return '';
   const notes = (u.notes || '').trim();
   return `<div class="updcard" role="complementary" aria-live="polite" aria-label="새 버전 알림"><div class="uc-head"><h3>새 버전이 나왔어요</h3><button class="uc-x" data-act="updlater" aria-label="나중에 하기" title="나중에">${X_SVG}</button></div><p>AI 학교 허브 <span class="num">v${esc(u.latest)}</span>을 받을 수 있어요.</p><p class="uc-sub">누르면 새 버전으로 바꾸고 저절로 다시 켜져요. 맡긴 일과 대화는 그대로 남아요.</p>${notes && S.updNotes ? `<div class="uc-notes">${esc(notes)}</div>` : ''}${notes ? `<button class="uc-link" data-act="updnotes">${S.updNotes ? '바뀐 내용 접기' : '바뀐 내용 보기'}</button>` : ''}<button class="btn pri uc-go" data-act="update">업데이트</button></div>`;
@@ -218,12 +219,14 @@ function workView() {
   const keyOf = (t) => t.status === 'working' ? 'AI가 하는 중' : S.byFolder ? (t.picked ? (base(t.cwd) === 'my' && /AISchoolHub[\\/]my$/.test(t.cwd) ? '내 자료 폴더' : base(t.cwd)) : '허브가 만든 새 폴더') : weekKey(t.updated);
   const groups = []; for (const t of list) { const k = keyOf(t); let g = groups.find((x) => x.k === k); if (!g) groups.push((g = { k, items: [] })); g.items.push(t); }
   groups.sort((a, b) => (a.k === 'AI가 하는 중' ? -1 : b.k === 'AI가 하는 중' ? 1 : S.byFolder ? (a.k === '허브가 만든 새 폴더') - (b.k === '허브가 만든 새 폴더') : 0));
-  const row = (t) => `<button class="row ${(S.split ? S.splitIds.includes(t.id) : t.id === S.taskId) ? 'on' : ''}" data-act="open" data-id="${t.id}"><span class="dot ${t.status === 'working' ? 'work' : t.status === 'error' ? 'err' : 'idle'}" style="margin-top:8px"></span><div style="min-width:0"><div class="t">${esc(t.title)}</div><div class="m">${rtName(t.runtime)} · ${ago(t.updated)}${t.mark ? ` · <span class="mk ${t.mark.mark}">${MARKS[t.mark.mark]}</span>` : ''}</div></div></button>`;
+  const delMenu = (t) => `<div class="rdm" role="group" aria-label="${esc(t.title)} 지우기"><div class="acts"><button class="btn" data-act="delete" data-id="${t.id}">목록에서 지우기</button><button class="btn" data-act="delete" data-id="${t.id}" data-data="1">데이터까지 지우기</button><button class="btn" data-act="rowdel" data-id="">그만두기</button></div><p class="crumb">목록에서 지우기는 AI가 만든 파일을 남겨요. 데이터까지 지우면 대화 기록과 ${t.picked ? '붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : 'AI가 만든 파일까지 지워요.'}</p></div>`;
+  const row = (t) => `<div class="rw">${rowBtn(t)}${t.status === 'working' ? '' : `<button class="rdel" data-act="rowdel" data-id="${t.id}" title="지우기" aria-label="${esc(t.title)} 지우기" aria-expanded="${S.rowDel === t.id}">${X_SVG}</button>`}${S.rowDel === t.id ? delMenu(t) : ''}</div>`;
+  const rowBtn = (t) => `<button class="row ${(S.split ? S.splitIds.includes(t.id) : t.id === S.taskId) ? 'on' : ''}" data-act="open" data-id="${t.id}"><span class="dot ${t.status === 'working' ? 'work' : t.status === 'error' ? 'err' : 'idle'}" style="margin-top:8px"></span><div style="min-width:0"><div class="t">${esc(t.title)}</div><div class="m">${rtName(t.runtime)} · ${ago(t.updated)}${t.mark ? ` · <span class="mk ${t.mark.mark}">${MARKS[t.mark.mark]}</span>` : ''}</div></div></button>`;
   const rail = `<div class="rail"><div class="lbl" style="display:flex;align-items:center">내 작업<span class="sp" style="flex:1"></span><button class="btn ${S.split ? 'dark' : ''}" data-act="split" title="대화 여러 개를 한 화면에 나란히 봐요">${ic('layers', 's')}${S.split ? '나란히 보기 끄기' : '나란히 보기'}</button></div>${S.split ? '<p class="crumb" style="margin:-4px 0 0">작업을 누르면 오른쪽 칸에 들어가요. 최대 4개까지요.</p>' : ''}${searchBox()}
    <details ${list.length ? '' : 'open'}><summary class="lbl" style="cursor:pointer">${ic('plus', 's')}새 작업</summary>${newTaskForm('work')}</details>
    ${list.length ? `<div class="seg2" role="group" aria-label="목록 보기"><button class="${S.byFolder ? '' : 'on'}" data-act="byfolder" data-v="0" aria-pressed="${!S.byFolder}">날짜순</button><button class="${S.byFolder ? 'on' : ''}" data-act="byfolder" data-v="1" aria-pressed="${!!S.byFolder}">폴더별</button></div>` : ''}
    ${groups.map((g) => `<div><div class="lbl">${S.byFolder && g.k !== 'AI가 하는 중' ? ic('folder', 's') : ''}${esc(g.k)} <span class="num" style="font-weight:400">${g.items.length}</span></div>${g.items.map(row).join('')}</div>`).join('')}
-   ${!list.length ? '<p class="empty">아직 작업이 없어요. 위 새 작업에서 맡겨 보세요.</p>' : `<details style="margin-top:12px"><summary class="lbl" style="cursor:pointer">${ic('list', 's')}목록 정리</summary><div class="acts" style="margin-top:6px"><button class="btn" data-act="clearall">대화 목록 전체 지우기</button><button class="btn" data-act="clearall" data-data="1">데이터까지 전체 지우기</button></div><p class="crumb" style="margin-top:6px">목록 지우기는 결과물 파일을 남겨요. 데이터까지 지우면 허브가 만든 폴더의 결과물도 지워요. AI가 일하는 중인 작업은 남겨요.</p></details>`}</div>`;
+   ${!list.length ? '<p class="empty">아직 작업이 없어요. 위 새 작업에서 맡겨 보세요.</p>' : ''}</div>`;
   if (S.split) return `<div class="body split" data-pane="${S.pane === 'list' ? 'list' : 'chat'}">${rail}${splitHtml()}</div>`;
   return `<div class="body ${S.wide ? 'wide' : ''}" data-pane="${S.pane}" style="${S.sideW ? `--side-w:${S.sideW}px` : ''}">${rail}${S.task ? taskMain() + `<div class="resizer" data-drag="side" title="끌어서 미리보기 폭 바꾸기"></div>` + sidePanel() : `<div class="mainc"><div class="page" style="background:var(--card)"><p class="empty">왼쪽에서 작업을 고르거나 새로 맡기세요.</p></div></div>`}</div>`;
 }
@@ -427,7 +430,7 @@ function sbHtml() {
   const parts = [];
   if (!a || a.codex !== false) parts.push(u && u.weekly != null ? `<span class="mt">Codex 이번 주 ${bar(u.weekly)}<b class="num">${u.weekly}%</b> 씀${day(u.weeklyReset)}</span>` : '<span>Codex 사용량 확인 중…</span>');
   if (!a || a.claude !== false) parts.push(cl && (cl.weekly != null || cl.fiveHour != null) ? `<span class="mt">Claude 이번 주 ${bar(cl.weekly ?? 0)}<b class="num">${cl.weekly ?? 0}%</b> 씀${day(cl.weeklyReset)}</span>` : '<span>Claude 사용량 확인 중…</span>');
-  return `${parts.join('')}<span class="sp"></span><span class="ver">AI 학교 허브${S.upd?.current && S.upd.current !== 'dev' ? ` v${esc(S.upd.current)}` : ''}</span>`;
+  return `${parts.join('')}<span class="sp"></span><button class="ver" data-act="vercheck" title="눌러서 새 버전이 있는지 확인해요" ${S.verChecking ? 'disabled' : ''}>${S.verChecking ? '새 버전 확인하는 중…' : `AI 학교 허브${S.upd?.current && S.upd.current !== 'dev' ? ` v${esc(S.upd.current)}` : ''}`}</button>`;
 }
 function renderSB() { const el = $('#sb'); if (el) el.innerHTML = sbHtml(); }
 
@@ -491,6 +494,16 @@ document.addEventListener('click', async (e) => {
       const c = $('#updpop .updcard'); const off = () => { S.updHide = S.upd?.latest; render(); };
       if (c && !matchMedia('(prefers-reduced-motion: reduce)').matches) { c.classList.add('out'); setTimeout(off, 150); } else off();
     }
+    else if (a === 'vercheck') { // 오른쪽 아래 판 번호: 바로 새 버전을 확인하고 결과를 카드로 띄운다
+      if (S.upd?.updating || S.upd?.waiting) return;
+      S.verChecking = true; render();
+      let u = null; try { u = await api('/api/update?force=1'); } catch {}
+      S.verChecking = false;
+      if (u) { S.upd = u; S.updHide = null; S.updLatest = !u.available ? (u.error ? 'fail' : 'ok') : null; }
+      else S.updLatest = 'fail';
+      render();
+    }
+    else if (a === 'updok') { S.updLatest = null; render(); }
     else if (a === 'updnotes') { S.updNotes = !S.updNotes; render(); }
     else if (a === 'settings') { S.view = 'settings'; if (b.dataset.tab) { S.setTab = b.dataset.tab; S.pane = 'page'; } else S.pane = 'nav'; render(); loadSetTab(); }
     else if (a === 'settab') { S.setTab = b.dataset.tab; S.pane = 'page'; render(); loadSetTab(); }
@@ -520,8 +533,8 @@ document.addEventListener('click', async (e) => {
     else if (a === 'reveal') await reveal(b.dataset.what);
     else if (a === 'revealroot') await reveal(b.dataset.what, true);
     else if (a === 'rename') { const v = prompt('새 작업 이름', S.task.title); if (v && v.trim()) { await api(`/api/tasks/${S.taskId}/rename`, { method: 'POST', body: { title: v } }); await load(); } }
-    else if (a === 'delete') { const data = b.dataset.data === '1'; if (!confirm(data ? `'${S.task.title}' 작업을 데이터까지 지울까요?\n${S.task.picked ? '대화 기록과 붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : '대화 기록·붙인 사진·작업 폴더의 결과물 파일까지 지워요. 되돌릴 수 없어요.'}` : `'${S.task.title}' 작업을 목록에서 지울까요? 폴더의 결과물은 남아요.`)) return; const r = await api(`/api/tasks/${S.taskId}/delete`, { method: 'POST', body: { data } }); if (r.ok === false) return toast(r.msg); S.task = null; S.taskId = null; S.pane = 'list'; await load(); toast(data ? '데이터까지 지웠어요' : '목록에서 지웠어요'); }
-    else if (a === 'clearall') { const data = b.dataset.data === '1'; if (!confirm(data ? '모든 작업을 데이터까지 지울까요?\n대화 기록·붙인 사진과 허브가 만든 작업 폴더의 결과물 파일까지 지워요. 내가 고른 폴더의 파일은 남아요. 되돌릴 수 없어요.' : '대화 목록을 전부 지울까요?\n목록에서만 빼고, 결과물 파일은 그대로 남아요.')) return; const r = await api('/api/tasks-clear', { method: 'POST', body: { data } }); S.task = null; S.taskId = null; S.pane = 'list'; await load(); toast(r.msg || '지웠어요'); }
+    else if (a === 'rowdel') { S.rowDel = b.dataset.id && S.rowDel !== b.dataset.id ? b.dataset.id : null; render(); }
+    else if (a === 'delete') { const id = b.dataset.id || S.taskId; const t = (S.st.tasks || []).find((x) => x.id === id) || S.task; if (!t) return; const data = b.dataset.data === '1'; if (!confirm(data ? `'${t.title}' 작업을 데이터까지 지울까요?\n${t.picked ? '대화 기록과 붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : '대화 기록·붙인 사진·작업 폴더의 결과물 파일까지 지워요. 되돌릴 수 없어요.'}` : `'${t.title}' 작업을 목록에서 지울까요? 폴더의 결과물은 남아요.`)) return; const r = await api(`/api/tasks/${id}/delete`, { method: 'POST', body: { data } }); if (r.ok === false) return toast(r.msg); S.rowDel = null; S.splitIds = S.splitIds.filter((x) => x !== id); if (id === S.taskId) { S.task = null; S.taskId = null; S.pane = 'list'; } await load(); toast(data ? '데이터까지 지웠어요' : '목록에서 지웠어요'); }
     else if (a === 'byfolder') { S.byFolder = b.dataset.v === '1'; try { localStorage.setItem('byFolder', S.byFolder ? '1' : ''); } catch {} render(); }
     else if (a === 'markedit') { S.markEdit = true; render(); }
     else if (a === 'makestaff') { S.view = 'today'; S.prefill = { where: 'today', title: '새 직원 만들기', text: '내 일에 맞는 AI 직원을 하나 만들고 싶어.\n맡기고 싶은 일: (여기에 적기)\n주로 넣어 줄 것: (메모, 사진, 엑셀 등)\n받고 싶은 결과: (글, 이미지, 표 등)' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); const i = ta.value.indexOf('('); if (i > 0) ta.setSelectionRange(i, ta.value.indexOf(')', i) + 1); } }, 30); }
