@@ -53,7 +53,7 @@ const scrub = (t) => redact(t).text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[
 function askCodex(prompt, cwd) {
   return new Promise((resolve, reject) => {
     const [bin, pre] = codexCommand();
-    const p = spawn(bin, [...pre, 'exec', ...modelArgs(), '--skip-git-repo-check', '--sandbox', 'read-only', '--json', '-'], { cwd, env: codexEnv() });
+    const p = spawn(bin, [...pre, 'exec', ...modelArgs(), '--skip-git-repo-check', '--sandbox', 'read-only', '--json', '-'], { cwd, env: codexEnv(), windowsHide: true });
     p.stdin.end(prompt, 'utf8');
     let out = '', err = '';
     p.stdout.setEncoding('utf8'); p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));
@@ -69,7 +69,7 @@ function askCodex(prompt, cwd) {
 function askClaude(prompt, cwd) {
   return new Promise((resolve, reject) => {
     const c = cliSpawnArgs(claudeCommand(), ['-p', '--output-format', 'text', '--tools', '', '--setting-sources', '']);
-    const p = spawn(c.cmd, c.args, { cwd, shell: c.shell });
+    const p = spawn(c.cmd, c.args, { cwd, shell: c.shell, windowsHide: true });
     p.stdin.end(prompt, 'utf8');
     let out = '', err = '';
     p.stdout.setEncoding('utf8'); p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));

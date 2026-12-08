@@ -83,7 +83,7 @@ export function codexEnv(home = codexHome()) {
 }
 
 export function has(cmd) {
-  const r = spawnSync(PLATFORM === 'windows' ? 'where' : 'which', [cmd], { stdio: 'ignore' });
+  const r = spawnSync(PLATFORM === 'windows' ? 'where' : 'which', [cmd], { stdio: 'ignore', windowsHide: true });
   return r.status === 0;
 }
 
@@ -191,7 +191,7 @@ export function claudeCommand() {
 export function runCodex(codexArgs, prompt, { cwd, home = codexHome() } = {}) {
   const [bin, pre] = codexCommand();
   const r = spawnSync(bin, [...pre, ...codexArgs], {
-    cwd, input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    cwd, input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true,
     env: codexEnv(home),
   });
   return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
@@ -201,12 +201,25 @@ export function runCodex(codexArgs, prompt, { cwd, home = codexHome() } = {}) {
 export const MODEL = process.env.AIHUB_MODEL || '';
 export const modelArgs = () => (MODEL ? ['-m', MODEL] : []);
 
+// Antigravity CLI(agy) 위치: PATH → 공식 설치 자리(윈도우 %LOCALAPPDATA%\agy\bin, 맥 ~/.local/bin). 설치 뒤 다시 찾도록 못 찾은 결과는 기억하지 않는다.
+let agyCmd;
+export function agyCommand() {
+  if (agyCmd && fs.existsSync(agyCmd)) return agyCmd;
+  const home = os.homedir();
+  const found = pathHits('agy');
+  const onPath = PLATFORM === 'windows' ? found.find((f) => /\.exe$/i.test(f)) : found[0];
+  const cands = PLATFORM === 'windows' ? [path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')] : [path.join(home, '.local', 'bin', 'agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy'];
+  const picked = onPath || cands.find((c) => fs.existsSync(c)) || null;
+  if (picked) agyCmd = picked;
+  return picked;
+}
+
 // Aside CLI 위치: PATH → ~/.local/bin (윈도우는 aside.exe/aside.cmd)
 let asideCmd;
 export function asideCommand() {
   if (asideCmd !== undefined) return asideCmd;
   const home = os.homedir();
-  const r = spawnSync(PLATFORM === 'windows' ? 'where' : 'which', ['aside'], { encoding: 'utf8' });
+  const r = spawnSync(PLATFORM === 'windows' ? 'where' : 'which', ['aside'], { encoding: 'utf8', windowsHide: true });
   const found = (r.stdout || '').split(/\r?\n/).filter(Boolean);
   const onPath = PLATFORM === 'windows' ? found.find((f) => /\.(exe|cmd)$/i.test(f)) : found[0];
   const cands = PLATFORM === 'windows' ? [path.join(home, '.local', 'bin', 'aside.exe'), path.join(process.env.LOCALAPPDATA || '', 'Aside', 'CLI', 'current', 'aside.exe'), path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Aside', 'aside.exe')] : [path.join(home, '.local', 'bin', 'aside'), '/opt/homebrew/bin/aside', '/usr/local/bin/aside'];

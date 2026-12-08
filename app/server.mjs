@@ -7,7 +7,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { REPO, PLATFORM, hubHome, codexHome, workRoot, codexCommand, codexEnv, claudeCommand, asideCommand, cliSpawnArgs, pcCheck, modelArgs, myDir, myStatus, ensureMy } from '../tools/lib.mjs';
+import { REPO, PLATFORM, hubHome, codexHome, workRoot, codexCommand, codexEnv, claudeCommand, asideCommand, agyCommand, cliSpawnArgs, pcCheck, modelArgs, myDir, myStatus, ensureMy } from '../tools/lib.mjs';
 import * as keys from '../tools/keys.mjs';
 import * as learn from './learn.mjs';
 import * as sess from './sessions.mjs';
@@ -58,13 +58,24 @@ function newTask({ title, team, runtime = 'codex', thread_id = null, from = null
   writeTask(t);
   return t;
 }
+// 작업 지우기. data=true면 허브가 만든 작업 폴더(work/ 아래만)와 허브 Codex 대화 기록까지 지운다.
+// 학생이 고른 실제 폴더, 가져온 개인 대화(내 Codex·Claude·Aside 기록)는 지우지 않는다.
+function removeTask(id, data) {
+  let t = null; try { t = readTask(id); } catch {}
+  if (data && t) {
+    const root = path.resolve(workRoot()), dir = path.resolve(String(t.cwd || ''));
+    if (!t.picked && dir.startsWith(root + path.sep) && dir !== root) fs.rmSync(dir, { recursive: true, force: true });
+    if (t.runtime === 'codex' && !t.codexPersonal && !t.imported && t.thread_id) { const f = sess.findSessionFile('codex', t.thread_id, codexHome()); if (f && path.resolve(f).startsWith(path.resolve(codexHome()) + path.sep)) fs.rmSync(f, { force: true }); }
+  }
+  fs.rmSync(tfile(id), { force: true }); fs.rmSync(path.join(UPLOADS, id), { recursive: true, force: true });
+}
 function rememberDir(d) { conf.recentDirs = [{ path: d, at: new Date().toISOString() }, ...(conf.recentDirs || []).filter((x) => x.path !== d)].slice(0, 15); saveConf(); }
 // 결과물 목록: 허브 폴더는 맨 위 파일, 실제 저장소는 git으로 바뀐 파일(없으면 맨 위 파일)
 function taskFiles(t) {
   const stat = (rel) => { try { const st = fs.statSync(path.join(t.cwd, rel)); return st.isFile() ? { name: rel, size: st.size, mtime: st.mtime } : null; } catch { return null; } };
   let names = null;
   if (t.picked) {
-    const g = spawnSync('git', ['-C', t.cwd, 'status', '--porcelain=v1', '-uall'], { encoding: 'utf8', timeout: 8000 });
+    const g = spawnSync('git', ['-C', t.cwd, 'status', '--porcelain=v1', '-uall'], { encoding: 'utf8', timeout: 8000, windowsHide: true });
     if (g.status === 0) names = g.stdout.split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop()).slice(0, 80);
   }
   if (!names || !names.length) names = walkFiles(t.cwd); // git에 바뀐 파일이 없으면(빈 목록) 맨 위 파일로
@@ -113,7 +124,7 @@ function sweepRuns() {
         ? spawnSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${n}").CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
         : spawnSync('ps', ['-o', 'pgid=,command=', '-p', String(n)], { encoding: 'utf8', timeout: 5000 });
       const line = String(r.stdout || '').trim();
-      const ours = /claude|codex|aside/i.test(line) && (PLATFORM === 'windows' || Number(line.split(/\s+/)[0]) === n);
+      const ours = /claude|codex|aside|agy/i.test(line) && (PLATFORM === 'windows' || Number(line.split(/\s+/)[0]) === n);
       if (ours) { killGroupSync(n); console.log(`[정리] 지난번에 남은 AI 작업(${id})을 끔`); }
     } catch {}
   }
@@ -246,9 +257,46 @@ function runAsideTurn(t, text) {
     finish(t.id, j && j.outcome === 'completed' ? 0 : code || 1, err || out);
   });
 }
+// Antigravity(agy): 구글 구독. 질문은 stdin(stream-json 한 줄)으로 넘겨 한글이 깨지지 않게 하고, 같은 대화 ID(--conversation)로 이어 묻는다
+function runAgyTurn(t, text) {
+  const bin = agyCommand();
+  if (!bin) { setTimeout(() => finish(t.id, 1, 'Antigravity 프로그램을 찾지 못했어요'), 0); return { kill() {} }; }
+  // 허브 규칙·직원 스킬(작업 루트의 AGENTS.md·.agents/skills)과 내 규칙 폴더를 같이 열어 Claude와 같은 조건으로 일하게 한다
+  const a = ['--output-format', 'stream-json', '--input-format', 'stream-json', '--dangerously-skip-permissions', '--add-dir', workRoot(), '--add-dir', myDir()];
+  if (t.model) a.push('--model', t.model);
+  if (t.thread_id) a.push('--conversation', t.thread_id);
+  a.push('-p='); // -p 바로 뒤 값을 질문으로 먹으므로 빈 값을 붙여 둔다(질문은 stdin)
+  const prefix = t.thread_id ? '' : `[AI 학교 허브] 요청한 사람: ${conf.me || '수강생'}\n${t.picked ? `작업 폴더는 실제 프로젝트 폴더(${t.cwd})다. 그 폴더의 규칙 파일(AGENTS.md 등)이 있으면 따른다.` : '결과물은 지금 작업 폴더에 파일로 만든다.'}\n\n`;
+  const p = spawn(bin, a, { cwd: t.cwd, detached: GROUP, windowsHide: true });
+  p.on('error', (e) => { p.spawnErr = String(e && e.code === 'ENOENT' ? 'ENOENT' : e); });
+  p.stdin.on('error', () => {});
+  p.stdin.end(JSON.stringify({ event: 'user', message: { content: prefix + text } }) + '\n', 'utf8');
+  let buf = '', err = '', ok = false; const said = new Map();
+  p.stdout.setEncoding('utf8');
+  p.stdout.on('data', (d) => {
+    buf += d; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      let o; try { o = JSON.parse(line); } catch { if (line.trim()) err += '\n' + line; continue; }
+      if (o.event === 'init' && o.conversation_id && !t.thread_id) { t.thread_id = o.conversation_id; writeTask(t); }
+      const s = o.step_update;
+      if (s && s.step_type === 'agent_response') {
+        if (s.text_delta) said.set(s.step_index, (said.get(s.step_index) || '') + s.text_delta);
+        if (s.state === 'DONE') { const x = (said.get(s.step_index) || '').trim(); said.delete(s.step_index); if (x) pushMsg(t, { role: 'ai', text: x }); }
+      } else if (s && s.step_type === 'tool' && s.state === 'DONE') {
+        const nm = s.tool_name || s.tool_info?.name || '', fp = s.tool_info?.parameters?.Path || s.tool_info?.parameters?.path;
+        if (/write|edit|replace/i.test(nm) && fp) pushMsg(t, { role: 'log', kind: 'file', text: `파일 · ${/write|create/i.test(nm) ? '만듦' : '고침'} ${path.basename(String(fp))}` });
+        else pushMsg(t, { role: 'log', kind: 'step', text: `실행 · ${nm} ${JSON.stringify(s.tool_info?.parameters || {}).slice(0, 140)}` });
+      }
+      if (o.event === 'result') { ok = o.result?.status === 'SUCCESS'; if (!ok) err += '\n' + String(o.result?.error || o.result?.status || ''); }
+    }
+  });
+  p.stderr.on('data', (d) => { err += d; });
+  return p.on('close', (code) => { for (const x of said.values()) if (x.trim()) pushMsg(t, { role: 'ai', text: x.trim() }); finish(t.id, ok ? 0 : code || 1, p.spawnErr || err); });
+}
 // 실패 이유를 학생 말로: 프로그램 없음 / 로그인 필요 / 사용량 다 씀 / 그 밖
 function friendlyError(rt, err, picked = false) {
-  const e = String(err || ''); const who = rt === 'claude' ? 'Claude' : 'Codex';
+  const e = String(err || ''); const who = rt === 'claude' ? 'Claude' : rt === 'antigravity' ? 'Antigravity' : 'Codex';
   if (picked && /issue with the selected model|may not exist or you may not have access|model.{0,80}(not (found|supported|available)|does not exist|unavailable|not have access|no access)|invalid model|unknown model/i.test(e)) return { kind: 'model', text: `고른 모델을 지금 ${who} 구독에서 쓸 수 없어요. 새로 맡기기에서 모델을 '기본'으로 골라 새 대화로 다시 맡겨 주세요.` };
   if (/ENOENT|not recognized|command not found|찾지 못했|없어요/i.test(e)) return { kind: 'missing', text: `이 PC에 ${who} 프로그램이 없어요. 설정 › AI 로그인에서 확인하거나, 위에서 다른 AI를 골라 주세요.` };
   if (/log ?in|logged out|not logged|unauthori[sz]ed|401|auth|credential|token.*expir/i.test(e)) return { kind: 'login', text: `${who} 로그인이 필요해요. 설정 › AI 로그인에서 로그인한 뒤 다시 보내 주세요.` };
@@ -318,6 +366,7 @@ setTimeout(() => { try { const L = myStaff(); const miss = L.some((x) => !fs.exi
 // 보여 줄 모델(민수 지정 2026-11-25). 이름은 각 앱이 보여 주는 그대로, 맨 위가 기본이다.
 const CODEX_SHOW = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'];
 const CODEX_NAME = { 'gpt-6.2-sol': 'GPT-6.2-Sol', 'gpt-6.2-astra': 'GPT-6.2-Astra', 'gpt-6.1-terra': 'GPT-6.1 Terra', 'gpt-6-luna': 'GPT-6-Luna' };
+let agyModels = []; // 로그인 확인 때 agy models 로 받은 그 계정의 목록(앱 표시 이름 그대로)
 function modelList() {
   // Codex: 그 PC의 구독 목록(models_cache.json)에 있는 것만, 앱이 쓰는 표시 이름으로. 목록이 없으면 정해 둔 이름으로.
   let have = null;
@@ -327,7 +376,7 @@ function modelList() {
   const codex = CODEX_SHOW.filter((id) => !have || have.has(id)).map((id) => ({ id, label: (have && have.get(id)) || CODEX_NAME[id] }));
   if (codex.length && codex[0].id === CODEX_SHOW[0]) codex[0].id = ''; // 맨 위(GPT-6.2-Sol) = 구독 기본값: -m 없이 돈다
   const claude = [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5.5' }, { id: 'haiku', label: 'Haiku 5.5' }];
-  return { codex: codex.length ? codex : [{ id: '', label: 'GPT-6.2-Sol' }], claude };
+  return { codex: codex.length ? codex : [{ id: '', label: 'GPT-6.2-Sol' }], claude, antigravity: agyModels.length ? agyModels : [{ id: '', label: '기본' }] };
 }
 
 // ── 붙여 넣은 사진 ──
@@ -371,6 +420,8 @@ function send(t, text, { show = null, internal = false, images = [] } = {}) {
   if (updating) throw new Error('허브를 업데이트하는 중이에요. 다시 켜진 뒤에 보내 주세요');
   if (t.runtime === 'codex' && !t.codexPersonal && !hubCodexReady()) throw Object.assign(new Error(CODEX_LOGIN_MSG), { code: 'CODEX_LOGIN' });
   if (images.length && t.runtime === 'aside') throw new Error('Aside 대화에는 사진을 보낼 수 없어요. Codex나 Claude 작업에서 보내 주세요');
+  if (t.runtime === 'antigravity' && authCache && authCache.antigravity === false) throw new Error('Antigravity 로그인이 필요해요. 설정 › AI 로그인에서 로그인한 뒤 보내 주세요');
+  if (images.length && t.runtime === 'antigravity') throw new Error('Antigravity 대화에는 아직 사진을 보낼 수 없어요. Codex나 Claude 작업에서 보내 주세요');
   const intent = t.thread_id && !internal && !images.length ? handoffIntent(text) : null;
   if (intent) return { intent: 'handoff', ...intent };
   const imgs = saveImages(t, images);
@@ -380,19 +431,19 @@ function send(t, text, { show = null, internal = false, images = [] } = {}) {
   if (r.count) pushMsg(t, { role: 'warn', text: `키 같은 글자 ${r.count}곳을 가렸어요. 대화·저장소에 남기지 않았어요. 각자 금고(맥 키체인·윈도우 자격 증명 관리자)에 저장해 주세요.` });
   t.status = 'working'; writeTask(t); emit({ type: 'status', task: t.id, status: 'working' });
   live.set(t.id, t);
-  const proc = t.runtime === 'claude' ? runClaudeTurn(t, r.text, imgs) : t.runtime === 'aside' ? runAsideTurn(t, r.text) : runCodexTurn(t, r.text, imgs);
+  const proc = t.runtime === 'claude' ? runClaudeTurn(t, r.text, imgs) : t.runtime === 'aside' ? runAsideTurn(t, r.text) : t.runtime === 'antigravity' ? runAgyTurn(t, r.text) : runCodexTurn(t, r.text, imgs);
   running.set(t.id, proc); if (proc.pid && running.has(t.id)) noteRun(t.id, proc.pid);
   return { ok: true };
 }
 import { redact as maskSecrets } from '../tools/lib.mjs';
 
-const findSession = (rt, id) => rt === 'aside' ? sess.asideSessions(30, (bin, a) => { const c = cliSpawnArgs(asideCommand() || 'aside', a); return spawnSync(c.cmd, c.args, { encoding: 'utf8', timeout: 20000, shell: c.shell }).stdout || ''; }).find((x) => x.id === id) : sess.recentSessions(30, { exclude: hubHome() }).find((x) => x.id === id && x.runtime === rt);
+const findSession = (rt, id) => rt === 'aside' ? sess.asideSessions(30, (bin, a) => { const c = cliSpawnArgs(asideCommand() || 'aside', a); return spawnSync(c.cmd, c.args, { encoding: 'utf8', timeout: 20000, shell: c.shell, windowsHide: true }).stdout || ''; }).find((x) => x.id === id) : sess.recentSessions(30, { exclude: hubHome() }).find((x) => x.id === id && x.runtime === rt);
 // 이 PC의 하던 대화 목록(20초 캐시)
 const listCache = { at: 0, days: 0, data: null };
 function sessionList(days = 7, fresh = false) {
   if (!fresh && listCache.data && listCache.days === days && Date.now() - listCache.at < 20_000) return listCache.data;
   const taken = new Map(allTasks().filter((t) => t.thread_id).map((t) => [t.thread_id, t.id]));
-  const run = (b, a) => { const c = cliSpawnArgs(asideCommand() || 'aside', a); return spawnSync(c.cmd, c.args, { encoding: 'utf8', timeout: 20000, shell: c.shell }).stdout || ''; };
+  const run = (b, a) => { const c = cliSpawnArgs(asideCommand() || 'aside', a); return spawnSync(c.cmd, c.args, { encoding: 'utf8', timeout: 20000, shell: c.shell, windowsHide: true }).stdout || ''; };
   const since = Date.now() - days * 86400_000;
   const all = [...sess.recentSessions(days, { exclude: hubHome() }).map((s) => { const state = sess.stateOf(s); return { ...s, mtime: state.at || s.mtime, state }; }).filter((s) => new Date(s.mtime).getTime() >= since), ...(asideCommand() ? sess.asideSessions(days, run) : [])];
   all.sort((a, b) => b.mtime.localeCompare(a.mtime));
@@ -401,7 +452,7 @@ function sessionList(days = 7, fresh = false) {
   return listCache.data;
 }
 function importOne(b, cache = {}) {
-      const s = b.runtime === 'aside' ? (cache.ax ||= sess.asideSessions(30, (bin, a) => spawnSync(asideCommand() || 'aside', a, { encoding: 'utf8', timeout: 20000 }).stdout || '')).find((x) => x.id === b.id) : (cache.cc ||= sess.recentSessions(30, { exclude: hubHome() })).find((x) => x.id === b.id && x.runtime === b.runtime);
+      const s = b.runtime === 'aside' ? (cache.ax ||= sess.asideSessions(30, (bin, a) => spawnSync(asideCommand() || 'aside', a, { encoding: 'utf8', timeout: 20000, windowsHide: true }).stdout || '')).find((x) => x.id === b.id) : (cache.cc ||= sess.recentSessions(30, { exclude: hubHome() })).find((x) => x.id === b.id && x.runtime === b.runtime);
   if (!s) return { ok: false, msg: '그 대화를 이 PC에서 못 찾았어요' };
   const dup = allTasks().find((t) => t.thread_id === s.id); if (dup) return { ok: true, task: dup.id, existed: true };
   listCache.at = 0;
@@ -438,7 +489,7 @@ function startContinue(t, { followUp = '' } = {}) {
     const old = readTask(t.id);
     const card = old.messages.slice(start).filter((m) => m.role === 'ai').map((m) => m.text).pop();
     if (code !== 0 || !card) { pushMsg(old, { role: 'log', text: '이어가기 카드를 못 받았어요. 다시 눌러 주세요' }); return emit({ type: 'continued', task: old.id, ok: false }); }
-    const src = old.runtime === 'codex' ? (old.rollout || sess.findSessionFile('codex', old.thread_id, codexHomeOf(old))) : old.runtime === 'aside' ? sess.asideFile(old.thread_id) : sess.findSessionFile('claude', old.thread_id);
+    const src = old.runtime === 'codex' ? (old.rollout || sess.findSessionFile('codex', old.thread_id, codexHomeOf(old))) : old.runtime === 'aside' ? sess.asideFile(old.thread_id) : old.runtime === 'antigravity' ? null : sess.findSessionFile('claude', old.thread_id);
     const gen = (old.gen || 1) + 1;
     const base = old.title.replace(/\s*·\s*이어서 \d+$/, '').trim();
     // 같은 폴더·같은 AI·같은 대화 기록 자리(개인 Codex면 개인 자리)로 새 태스크
@@ -524,7 +575,7 @@ const lastPull = null;
 // ── 넘김 꾸러미 ─────────────────────────────────────────────
 function listHandoffs() { return []; }
 function runTool(name, args) {
-  const r = spawnSync(process.execPath, [path.join(REPO, 'tools', name), ...args], { encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, AIHUB_HOME: hubHome() } });
+  const r = spawnSync(process.execPath, [path.join(REPO, 'tools', name), ...args], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true, env: { ...process.env, AIHUB_HOME: hubHome() } });
   return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || '') };
 }
 
@@ -590,7 +641,45 @@ async function authStatus() {
   const claude = { ok: cl.status === 0 && /"loggedIn":\s*true|logged in/i.test(cltext) && !/not logged/i.test(cltext), installed: clSlow || clKnown, text: clSlow ? slow : clKnown ? clnice || cltext.split('\n').slice(0, 3).join(' ').slice(0, 160) : cl.error?.code === 'ENOENT' ? 'Claude 프로그램이 없어요' : 'Claude 프로그램이 제대로 실행되지 않아요' };
   if (!codex.installed && !cSlow) console.error(`[로그인 확인] Codex 실행 안 됨 · ${(c.error?.message || ctext).split('\n')[0].slice(0, 200)}`);
   if (!claude.installed && !clSlow) console.error(`[로그인 확인] Claude 실행 안 됨 · ${(cl.error?.message || cltext).split('\n')[0].slice(0, 200)}`);
-  return { pc: pcCheck(), codex, claude, login: { codex: loginView('codex'), claude: loginView('claude') } };
+  const antigravity = await agyStatus();
+  return { pc: pcCheck(), codex, claude, antigravity, login: { codex: loginView('codex'), claude: loginView('claude'), antigravity: loginView('antigravity') } };
+}
+// Antigravity 설치: 구글 공식 설치 스크립트(antigravity.google/cli)를 허브 폴더에 받아 실행한다. 관리자 권한 없이 사용자 폴더에 깔린다.
+let agyInstalling = null;
+function installAgy() {
+  if (agyCommand()) return Promise.resolve({ ok: true, msg: '이미 설치돼 있어요' });
+  if (agyInstalling) return agyInstalling;
+  agyInstalling = (async () => {
+    const dir = path.join(hubHome(), 'login'); fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, PLATFORM === 'windows' ? 'agy-install.ps1' : 'agy-install.sh');
+    try {
+      const r = await fetch(`https://antigravity.google/cli/install.${PLATFORM === 'windows' ? 'ps1' : 'sh'}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      fs.writeFileSync(f, await r.text());
+    } catch (e) { return { ok: false, msg: `설치 파일을 받지 못했어요. 인터넷 연결을 확인해 주세요 (${String(e.message || e).slice(0, 80)})` }; }
+    const c = PLATFORM === 'windows' ? await cap('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], { timeout: 10 * 60_000 }) : await cap('/bin/bash', [f], { timeout: 10 * 60_000 });
+    try { fs.unlinkSync(f); } catch {}
+    const tail = ((c.stdout || '') + (c.stderr || '')).trim().split('\n').slice(-3).join(' ').slice(0, 200);
+    console.log(`[설치] Antigravity · 코드 ${c.status} · ${tail}`);
+    return agyCommand() ? { ok: true, msg: 'Antigravity를 설치했어요. 이제 로그인을 눌러 주세요' } : { ok: false, msg: `설치가 끝나지 않았어요. 다시 눌러 주세요 (${tail.slice(0, 120)})` };
+  })().finally(() => { agyInstalling = null; });
+  return agyInstalling;
+}
+// Antigravity: 로그인 확인 명령이 따로 없어 남은 사용량(agy usage)이 나오면 로그인된 것으로 본다. 로그인돼 있으면 그 계정의 모델 목록도 받아 둔다.
+let agyModelsAt = 0;
+async function agyStatus() {
+  const bin = agyCommand();
+  if (!bin) return { ok: false, installed: false, text: 'Antigravity 프로그램이 없어요' };
+  const u = await cap(bin, ['usage'], { timeout: 30000 });
+  const t = ((u.stdout || '') + (u.stderr || '')).trim();
+  if (u.error?.code === 'TIMEOUT') return { ok: false, installed: true, text: '확인이 오래 걸려요. 잠시 뒤 다시 확인을 눌러 주세요.' };
+  const ok = u.status === 0 && /remaining/i.test(t) && !/sign in/i.test(t);
+  if (ok && Date.now() - agyModelsAt > 60 * 60_000) {
+    const m = await cap(bin, ['models'], { timeout: 30000 });
+    const list = String(m.stdout || '').split(/\r?\n/).map((l) => l.split('\t')).filter((x) => x.length >= 2 && /^[\w.-]+$/.test(x[0].trim())).map(([id, label]) => ({ id: id.trim(), label: label.trim() }));
+    if (list.length) { agyModels = list; agyModelsAt = Date.now(); }
+  }
+  return { ok, installed: true, text: ok ? '구글 계정으로 로그인됨' : /sign in/i.test(t) ? '로그인 안 됨' : 'Antigravity 프로그램이 제대로 실행되지 않아요' };
 }
 // 로그인 상태가 바뀌었을 때만 화면에 알린다. (확인할 때마다 알리면, 설정 › AI 로그인 화면이 그 알림을 받고 다시 확인을 불러
 // 끝없이 되풀이된다 — 실측 10초에 12번. 그동안 화면이 '확인하는 중'으로 깜빡여 버튼이 안 눌린다.)
@@ -601,8 +690,8 @@ async function refreshAuth(fresh) {
   authBusy = (async () => {
     try {
       const a = await authStatus(); const was = authCache;
-      authCache = { at: Date.now(), codex: a.codex.ok, claude: a.claude.ok, full: a, sig: JSON.stringify([a.codex, a.claude]) };
-      if (!was || was.sig !== authCache.sig) emit({ type: 'auth', codex: a.codex.ok, claude: a.claude.ok });
+      authCache = { at: Date.now(), codex: a.codex.ok, claude: a.claude.ok, antigravity: a.antigravity.ok, full: a, sig: JSON.stringify([a.codex, a.claude, a.antigravity]) };
+      if (!was || was.sig !== authCache.sig) emit({ type: 'auth', codex: a.codex.ok, claude: a.claude.ok, antigravity: a.antigravity.ok });
     } catch (e) { console.error('[로그인 확인 오류]', e); }
     authBusy = null; return authCache;
   })();
@@ -637,6 +726,7 @@ function winBrowser() {
   return [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean).map((d) => path.join(d, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find((f) => fs.existsSync(f)) || null;
 }
 function openUrl(u) {
+  if (process.env.AIHUB_NO_BROWSER === '1') return console.log('[시험] 브라우저 열기 건너뜀'); // 시험용: 진짜 로그인 창을 띄우지 않는다
   try {
     const edge = PLATFORM === 'windows' ? winBrowser() : null;
     const c = edge ? spawn(edge, [u], { detached: true, stdio: 'ignore' })
@@ -657,7 +747,7 @@ function notePid(who, pid) { const j = readPids(); if (pid) j[who] = pid; else d
 function killPid(pid) {
   try { if (PLATFORM === 'windows') spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); else process.kill(-pid, 'SIGTERM'); } catch { try { process.kill(pid); } catch {} }
 }
-function loginView(who) { const L = logins[who]; return L ? { who, mode: L.mode, state: L.state, url: L.url, copyUrl: L.copyUrl || L.url, code: L.code, canPaste: who === 'claude' && L.state === 'waiting', note: L.note } : null; }
+function loginView(who) { const L = logins[who]; return L ? { who, mode: L.mode, state: L.state, url: L.url, copyUrl: L.copyUrl || L.url, code: L.code, canPaste: (who === 'claude' || who === 'antigravity') && L.state === 'waiting', note: L.note } : null; }
 function setLogin(who, L, patch) { if (logins[who] !== L) return; Object.assign(L, patch); emit({ type: 'login', who, login: loginView(who) }); }
 function stopLogin(who) {
   const L = logins[who]; if (!L) return;
@@ -705,12 +795,13 @@ const stripAnsi = (t) => t.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
 function startLogin(who, mode = 'browser') {
   stopLogin(who);
   let bin, pre = [];
-  if (who === 'codex') [bin, pre] = codexCommand(); else bin = claudeCommand();
-  const cs = cliSpawnArgs(bin, [...pre, ...(who === 'codex' ? (mode === 'device' ? ['login', '--device-auth'] : ['login']) : ['auth', 'login'])]);
+  if (who === 'codex') [bin, pre] = codexCommand(); else if (who === 'antigravity') { bin = agyCommand(); if (!bin) throw new Error('agy 없음'); } else bin = claudeCommand();
+  // Antigravity는 'agy acp --login'이 주소를 찍고 코드를 붙여 넣을 때까지 기다린다(일반 실행의 로그인은 1분 만에 끝나 짧다 — likim 실측)
+  const cs = cliSpawnArgs(bin, [...pre, ...(who === 'codex' ? (mode === 'device' ? ['login', '--device-auth'] : ['login']) : who === 'antigravity' ? ['acp', '--login'] : ['auth', 'login'])]);
   const env = who === 'codex' ? codexEnv() : { ...process.env };
   const shim = who === 'claude' ? browserShim() : null;
   if (shim) env.BROWSER = shim.shim;
-  const child = spawn(cs.cmd, cs.args, { env, stdio: [who === 'claude' ? 'pipe' : 'ignore', 'pipe', 'pipe'], shell: cs.shell, windowsHide: true, detached: PLATFORM !== 'windows' });
+  const child = spawn(cs.cmd, cs.args, { env, stdio: [who === 'codex' ? 'ignore' : 'pipe', 'pipe', 'pipe'], shell: cs.shell, windowsHide: true, detached: PLATFORM !== 'windows' });
   const L = (logins[who] = { child, mode, state: 'opening', url: '', copyUrl: '', code: '', note: '', buf: '', at: Date.now() });
   if (child.pid) notePid(who, child.pid);
   console.log(`[로그인] ${who} ${mode} 시작 · pid ${child.pid || '-'} · ${bin}`);
@@ -721,6 +812,11 @@ function startLogin(who, mode = 'browser') {
     if (who === 'claude' && !L.copyUrl) { // 프로그램이 찍는 주소는 로그인 뒤 코드를 보여 주는 주소다(다른 기기에서도 된다) → '주소 복사'에 쓴다
       const u = L.buf.match(/https:\/\/[^\s"']*(?:oauth|authorize)[^\s"']*/i);
       if (u) { L.copyUrl = u[0]; if (L.state === 'opening') { if (!shim) show(u[0], true); else L.shimWait = setTimeout(() => show(u[0], true), 4000); } else setLogin(who, L, {}); } // 가로챈 주소가 안 오면 이 주소를 연다
+      return;
+    }
+    if (who === 'antigravity') { // 구글 로그인 주소를 허브가 브라우저로 열고, 로그인 뒤 나온 코드를 화면 칸에 붙여 넣게 한다
+      const u = L.buf.match(/https:\/\/accounts\.google\.com\/[^\s"']+/i);
+      if (u && L.state === 'opening') { L.copyUrl = u[0]; show(u[0], true); }
       return;
     }
     if (L.state !== 'opening') return;
@@ -738,7 +834,7 @@ function startLogin(who, mode = 'browser') {
     if (u) { clearInterval(L.poll); clearTimeout(L.shimWait); if (L.state === 'opening') show(u, true); }
     else if (L.state !== 'opening') clearInterval(L.poll);
   }, 150);
-  child.on('error', (e) => { console.error(`[로그인] ${who} 실행 실패 · ${e.message}`); if (logins[who] === L) { clearInterval(L.poll); clearTimeout(L.shimWait); notePid(who, null); setLogin(who, L, { state: 'failed', note: `${who === 'codex' ? 'Codex' : 'Claude'} 프로그램을 실행하지 못했어요.` }); } });
+  child.on('error', (e) => { console.error(`[로그인] ${who} 실행 실패 · ${e.message}`); if (logins[who] === L) { clearInterval(L.poll); clearTimeout(L.shimWait); notePid(who, null); setLogin(who, L, { state: 'failed', note: `${who === 'codex' ? 'Codex' : who === 'antigravity' ? 'Antigravity' : 'Claude'} 프로그램을 실행하지 못했어요.` }); } });
   child.on('close', async (code) => {
     clearInterval(L.poll); clearTimeout(L.shimWait); clearTimeout(L.timer); clearTimeout(L.slow);
     if (logins[who] !== L) return;
@@ -838,12 +934,12 @@ const server = http.createServer(async (req, res) => {
   try {
     let m;
     if (p === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(': ok\n\n'); clients.add(res); req.on('close', () => clients.delete(res)); return; }
-    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude } : { codex: hubCodexReady() ? null : false, claude: null } });
+    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude, antigravity: authCache.antigravity } : { codex: hubCodexReady() ? null : false, claude: null } });
     if (p === '/api/intro' && req.method === 'POST') { const b = await body(req); conf.introSeen = b.seen !== false; saveConf(); return json(res, 200, { ok: true, seen: conf.introSeen }); }
     if (p === '/api/me' && req.method === 'POST') { const b = await body(req); conf.me = String(b.me || '').slice(0, 20); if (b.team) conf.team = b.team; saveConf(); return json(res, 200, { ok: true }); }
     if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude }); }
     if (p === '/api/search') return json(res, 200, search(url.searchParams.get('q')));
-    if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); const rt = ['claude', 'aside'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
+    if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); const rt = ['claude', 'aside', 'antigravity'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
     if (p === '/api/models') return json(res, 200, modelList());
     if (p === '/api/dirs') return json(res, 200, sess.dirCandidates(url.searchParams.get('q') || '', { recent: conf.recentDirs || [], exclude: hubHome() }));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/))) return json(res, 200, readTask(m[1]));
@@ -852,7 +948,9 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/files$/))) return json(res, 200, taskFiles(readTask(m[1])));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/stop$/)) && req.method === 'POST') { const r = running.get(m[1]); if (!r) return json(res, 200, { ok: true, idle: true }); r.stopped = true; killTree(r); return json(res, 200, { ok: true }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/rename$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); t.title = String(b.title || '').trim().slice(0, 60) || t.title; writeTask(t); syncLive(t, ['title']); return json(res, 200, { ok: true }); }
-    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/delete$/)) && req.method === 'POST') { if (running.has(m[1])) return json(res, 409, { ok: false, msg: 'AI가 일하는 중이에요. 멈춘 뒤 지워 주세요' }); fs.rmSync(tfile(m[1]), { force: true }); fs.rmSync(path.join(UPLOADS, m[1]), { recursive: true, force: true }); return json(res, 200, { ok: true }); }
+    // 지우기 두 가지: 목록에서만(결과물 남김) / 데이터까지(허브가 만든 작업 폴더·붙인 사진·허브 쪽 AI 대화 기록까지). 내가 고른 실제 폴더는 어느 쪽이든 건드리지 않는다.
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/delete$/)) && req.method === 'POST') { const b = await body(req).catch(() => ({})); if (running.has(m[1])) return json(res, 409, { ok: false, msg: 'AI가 일하는 중이에요. 멈춘 뒤 지워 주세요' }); removeTask(m[1], !!b.data); return json(res, 200, { ok: true }); }
+    if (p === '/api/tasks-clear' && req.method === 'POST') { const b = await body(req).catch(() => ({})); let n = 0, skip = 0; for (const t of allTasks()) { if (running.has(t.id)) { skip++; continue; } removeTask(t.id, !!b.data); n++; } return json(res, 200, { ok: true, n, skip, msg: `${n}개를 지웠어요${skip ? ` · AI가 일하는 중인 ${skip}개는 남겼어요` : ''}` }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/reveal$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); return json(res, 200, reveal(t.cwd, b.what === 'terminal' ? 'terminal' : 'folder')); }
     if (p === '/api/reveal' && req.method === 'POST') { const b = await body(req); return json(res, 200, reveal(workRoot(), b.what === 'terminal' ? 'terminal' : 'folder')); }
     // 업데이트: 확인(앱 열 때) · 적용(버튼). 적용이 끝나면 새 코드로 서버를 다시 켠다
@@ -961,7 +1059,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/skills/register' && req.method === 'POST') {
       const b = await body(req); if (!b.names?.length) return json(res, 400, { ok: false, msg: '고른 스킬이 없어요' });
       const r = runTool('skill-register.mjs', ['add', ...b.names]);
-      spawnSync(process.execPath, [path.join(REPO, 'tools', 'skills-sync.mjs')], { env: { ...process.env, AIHUB_HOME: hubHome() } });
+      spawnSync(process.execPath, [path.join(REPO, 'tools', 'skills-sync.mjs')], { windowsHide: true, env: { ...process.env, AIHUB_HOME: hubHome() } });
       return json(res, 200, { ok: r.ok, out: r.out });
     }
     // 규칙·팀 기억
@@ -979,18 +1077,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/learn/decide' && req.method === 'POST') {
       const b = await body(req); const r = learn.decide({ hub: hubHome(), repo: REPO, id: b.id, choice: b.choice, team: b.team, me: conf.me });
-      if (r.ok && r.choice !== 'discard') spawnSync(process.execPath, [path.join(REPO, 'tools', 'skills-sync.mjs')], { env: { ...process.env, AIHUB_HOME: hubHome() } });
+      if (r.ok && r.choice !== 'discard') spawnSync(process.execPath, [path.join(REPO, 'tools', 'skills-sync.mjs')], { windowsHide: true, env: { ...process.env, AIHUB_HOME: hubHome() } });
       return json(res, 200, r);
     }
     // AI 로그인 (이 PC에서 브라우저가 열린다)
     // 화면에는 알고 있는 상태를 바로 보여 주고(확인에 몇 초씩 걸리는 PC가 있다 — 실측 3~7초), 뒤에서 다시 확인해 바뀌면 알린다.
     // '다시 확인' 버튼(fresh=1)은 새로 확인한 결과를 기다린다.
     if (p === '/api/auth') {
-      if (authCache && url.searchParams.get('fresh') !== '1') { refreshAuth(); return json(res, 200, { ...authCache.full, login: { codex: loginView('codex'), claude: loginView('claude') } }); }
+      if (authCache && url.searchParams.get('fresh') !== '1') { refreshAuth(); return json(res, 200, { ...authCache.full, login: { codex: loginView('codex'), claude: loginView('claude'), antigravity: loginView('antigravity') } }); }
       const a = await refreshAuth(url.searchParams.get('fresh') === '1'); return json(res, 200, a?.full || {});
     }
-    if ((m = p.match(/^\/api\/auth\/(codex|claude)\/(login|logout|cancel|code|open)$/)) && req.method === 'POST') {
-      const [, who, act] = m; const name = who === 'codex' ? 'Codex' : 'Claude';
+    if ((m = p.match(/^\/api\/auth\/(codex|claude|antigravity)\/(login|logout|cancel|code|open|install)$/)) && req.method === 'POST') {
+      const [, who, act] = m; const name = who === 'codex' ? 'Codex' : who === 'antigravity' ? 'Antigravity' : 'Claude';
+      if (act === 'install') { if (who !== 'antigravity') return json(res, 400, { ok: false, msg: '설치는 Antigravity만 여기서 해요' }); const r = await installAgy(); await refreshAuth(true); return json(res, 200, r); }
       const b = act === 'login' || act === 'code' ? await body(req).catch(() => ({})) : {};
       if (act === 'cancel') { stopLogin(who); return json(res, 200, { ok: true }); }
       if (act === 'open') { const L = logins[who]; if (L?.url) openUrl(L.url); return json(res, 200, { ok: !!L?.url, msg: L?.url ? '브라우저에 로그인 창을 열었어요' : '로그인을 다시 눌러 주세요' }); }
@@ -1001,6 +1100,7 @@ const server = http.createServer(async (req, res) => {
         L.child.stdin.write(code + '\n'); setLogin(who, L, { state: 'checking' });
         return json(res, 200, { ok: true, msg: '코드를 확인하는 중이에요' });
       }
+      if (act === 'logout' && who === 'antigravity') return json(res, 200, { ok: false, msg: 'Antigravity 로그아웃은 Antigravity 앱에서 해 주세요' });
       if (act === 'logout') {
         stopLogin(who);
         const [bin, pre] = who === 'codex' ? codexCommand() : [claudeCommand(), []];

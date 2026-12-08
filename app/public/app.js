@@ -13,7 +13,7 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 const ago = (iso) => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? '방금' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
 const stLabel = (s) => ({ working: ['work', '하는 중'], done: ['done', '끝남'], error: ['late', '오류'], idle: ['done', '새 작업'] }[s] || ['done', s]);
 const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p;
-const rtName = (r) => (r === 'claude' ? 'Claude' : 'Codex');
+const rtName = (r) => (r === 'claude' ? 'Claude' : r === 'antigravity' ? 'Antigravity' : r === 'aside' ? 'Aside' : 'Codex');
 const modelOpts = (rt, sel = '') => ((S.models && S.models[rt]) || [{ id: '', label: 'Default' }]).map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
 const MODEL_HELP = '모델은 대화를 시작할 때 정해요. 바꾸려면 새로 맡기기에서 골라 새 대화로 맡겨 주세요';
 const rtChip = (t) => `<button type="button" class="chip mchip" data-act="ctxhelp" data-msg="${esc(MODEL_HELP)}" title="${esc(MODEL_HELP)}">${rtName(t.runtime)}${t.modelLabel ? ' · ' + esc(t.modelLabel) : ''}</button>`;
@@ -172,7 +172,7 @@ const taskWl = (t) => { const [c, l] = stLabel(t.status); return `<button class=
 // AI 고르기: 로그인된 쪽을 기본으로, 안 된 쪽은 고를 수 없게
 function aiChoices() {
   const a = S.st.auth; // 값이 null이면 아직 확인 중 → 열어 둠. false면 로그인 필요 → 고를 수 없게
-  const ok = (k) => !a || a[k] !== false;
+  const ok = (k) => (k === 'antigravity' ? !!a?.antigravity : !a || a[k] !== false);
   const def = a ? (ok('codex') ? 'codex' : ok('claude') ? 'claude' : '') : 'codex';
   return { ok, def, none: a && !ok('codex') && !ok('claude') };
 }
@@ -184,7 +184,7 @@ function newTaskForm(where) {
    <div class="field"><input name="title" placeholder="작업 이름 (예: 4주차 수업 정리 덱)" value="${esc(pf?.title || '')}" required></div>
    ${attStrip('new-' + where)}<div class="field area"><textarea name="text" rows="4" placeholder="총괄 비서에게 평소 말하듯 적어 주세요. 예) 이 메모로 블로그 글이랑 스레드 2편, 카드뉴스 5장 만들어줘 · 모르는 화면은 캡처해서 붙여 넣어도 돼요">${esc(pf?.text || '')}</textarea></div>
    ${dirPicker(where)}
-   <div class="ctl"><div class="field" style="min-height:32px"><select name="runtime" aria-label="맡길 AI" data-rtsel>${opt('codex')}${opt('claude')}</select></div><div class="field" style="min-height:32px"><select name="model" aria-label="모델" aria-describedby="mhelp-${where}">${modelOpts(ai.def || 'codex')}</select></div>${attBtn('new-' + where)}<span class="sp"></span><button class="go" ${ai.none ? 'disabled' : ''}>맡기기</button></div>
+   <div class="ctl"><div class="field" style="min-height:32px"><select name="runtime" aria-label="맡길 AI" data-rtsel>${opt('codex')}${opt('claude')}${opt('antigravity')}</select></div><div class="field" style="min-height:32px"><select name="model" aria-label="모델" aria-describedby="mhelp-${where}">${modelOpts(ai.def || 'codex')}</select></div>${attBtn('new-' + where)}<span class="sp"></span><button class="go" ${ai.none ? 'disabled' : ''}>맡기기</button></div>
    <p class="mhelp" id="mhelp-${where}">모델은 맨 위가 기본이에요. 깊이 생각할 일은 위쪽 모델을 골라 새 대화로 맡기세요.</p>
 </form>`;
 }
@@ -223,7 +223,7 @@ function workView() {
    <details ${list.length ? '' : 'open'}><summary class="lbl" style="cursor:pointer">${ic('plus', 's')}새 작업</summary>${newTaskForm('work')}</details>
    ${list.length ? `<div class="seg2" role="group" aria-label="목록 보기"><button class="${S.byFolder ? '' : 'on'}" data-act="byfolder" data-v="0" aria-pressed="${!S.byFolder}">날짜순</button><button class="${S.byFolder ? 'on' : ''}" data-act="byfolder" data-v="1" aria-pressed="${!!S.byFolder}">폴더별</button></div>` : ''}
    ${groups.map((g) => `<div><div class="lbl">${S.byFolder && g.k !== 'AI가 하는 중' ? ic('folder', 's') : ''}${esc(g.k)} <span class="num" style="font-weight:400">${g.items.length}</span></div>${g.items.map(row).join('')}</div>`).join('')}
-   ${!list.length ? '<p class="empty">아직 작업이 없어요. 위 새 작업에서 맡겨 보세요.</p>' : ''}</div>`;
+   ${!list.length ? '<p class="empty">아직 작업이 없어요. 위 새 작업에서 맡겨 보세요.</p>' : `<details style="margin-top:12px"><summary class="lbl" style="cursor:pointer">${ic('list', 's')}목록 정리</summary><div class="acts" style="margin-top:6px"><button class="btn" data-act="clearall">대화 목록 전체 지우기</button><button class="btn" data-act="clearall" data-data="1">데이터까지 전체 지우기</button></div><p class="crumb" style="margin-top:6px">목록 지우기는 결과물 파일을 남겨요. 데이터까지 지우면 허브가 만든 폴더의 결과물도 지워요. AI가 일하는 중인 작업은 남겨요.</p></details>`}</div>`;
   if (S.split) return `<div class="body split" data-pane="${S.pane === 'list' ? 'list' : 'chat'}">${rail}${splitHtml()}</div>`;
   return `<div class="body ${S.wide ? 'wide' : ''}" data-pane="${S.pane}" style="${S.sideW ? `--side-w:${S.sideW}px` : ''}">${rail}${S.task ? taskMain() + `<div class="resizer" data-drag="side" title="끌어서 미리보기 폭 바꾸기"></div>` + sidePanel() : `<div class="mainc"><div class="page" style="background:var(--card)"><p class="empty">왼쪽에서 작업을 고르거나 새로 맡기세요.</p></div></div>`}</div>`;
 }
@@ -316,8 +316,8 @@ function sidePanel() {
     else pane = bar + (S.previewSrc ? `<iframe class="preview" src="${esc(S.previewSrc)}"></iframe>` : '<p class="empty" style="padding:16px">AI가 HTML·이미지·문서를 만들면 여기 바로 떠요.</p>');
   } else if (S.sideTab === 'files') pane = `<div class="acts" style="padding:10px 16px;margin:0"><button class="btn" data-act="reveal" data-what="folder">${ic('folder', 's')}폴더 열기</button></div>` + (S.files.map((f) => `<button class="file" data-act="preview" data-name="${esc(f.name)}"><span class="fi">${ic('file')}</span><div><b>${esc(f.name)}</b><small>${Math.max(1, Math.round(f.size / 1024))}KB · ${ago(f.mtime)}</small></div></button>`).join('') || '<p class="empty" style="padding:16px">아직 결과물이 없어요.</p>');
   else pane = `<div style="padding:16px;display:flex;flex-direction:column;gap:12px"><div class="card"><h4>이 작업</h4><p class="md">작업 폴더: ${esc(base(t.cwd))}\n만든 때: ${new Date(t.created).toLocaleString('ko-KR')}\n맡긴 AI: ${rtName(t.runtime)}${(t.skillsUsed || []).length ? `\n쓴 스킬: ${esc(t.skillsUsed.join(', '))}` : ''}</p>
-   <div class="acts"><button class="btn" data-act="reveal" data-what="folder">${ic('folder', 's')}폴더 열기</button><button class="btn" data-act="reveal" data-what="terminal">${ic('term', 's')}터미널 열기</button><button class="btn" data-act="rename">이름 바꾸기</button><button class="btn" data-act="delete">작업 지우기</button></div>
-   <p class="crumb" style="margin-top:8px">작업 지우기는 목록에서만 지워요. 폴더의 결과물은 그대로 남아요.</p></div>${schedCard(t)}</div>`;
+   <div class="acts"><button class="btn" data-act="reveal" data-what="folder">${ic('folder', 's')}폴더 열기</button><button class="btn" data-act="reveal" data-what="terminal">${ic('term', 's')}터미널 열기</button><button class="btn" data-act="rename">이름 바꾸기</button><button class="btn" data-act="delete">목록에서 지우기</button><button class="btn" data-act="delete" data-data="1">데이터까지 지우기</button></div>
+   <p class="crumb" style="margin-top:8px">목록에서 지우기는 대화 목록에서만 빼요. 결과물 파일은 그대로 남아요.<br>데이터까지 지우기는 ${t.picked ? '대화 기록과 붙인 사진까지 지워요. 내가 고른 폴더의 파일은 건드리지 않아요.' : '대화 기록·붙인 사진과 이 작업 폴더의 결과물 파일까지 지워요. 되돌릴 수 없어요.'}</p></div>${schedCard(t)}</div>`;
   return `<div class="side"><div class="stabs"><button class="mob-only" data-act="pane" data-p="chat" aria-label="대화로">${ic('back', 's')}</button><button class="${S.sideTab === 'preview' ? 'on' : ''}" data-act="stab" data-t="preview">미리보기</button><button class="${S.sideTab === 'files' ? 'on' : ''}" data-act="stab" data-t="files">결과물 ${S.files.length}</button><button class="${S.sideTab === 'card' ? 'on' : ''}" data-act="stab" data-t="card">정보</button></div><div class="spane">${pane}</div></div>`;
 }
 
@@ -348,7 +348,7 @@ function settingsView() {
   let page = '';
   const back = `<button class="btn mob-only" data-act="pane" data-p="nav" style="margin-bottom:12px">${ic('back', 's')}설정</button>`;
   if (S.setTab === 'me') page = `<h2>내 정보</h2><p class="lead">허브 화면에 보이는 이름이에요. 이 PC 밖으로 나가지 않아요.</p><form data-form="me" class="card" style="max-width:480px;display:flex;flex-direction:column;gap:10px"><div class="field"><input name="me" value="${esc(S.st.me)}" placeholder="이름" aria-label="이름"></div><button class="btn dark" style="align-self:flex-start">저장</button></form><div class="card" style="max-width:480px;margin-top:12px"><h4>허브 안내</h4><p class="md">처음 열었을 때 나온 안내를 다시 봐요.</p><div class="acts"><button class="btn" data-act="introshow">안내 다시 보기</button></div></div>`;
-  if (S.setTab === 'ai') page = `<h2>AI 로그인</h2><p class="lead">허브는 내 구독으로 일해요. 둘 중 하나만 로그인돼 있어도 돼요. 로그인을 누르면 브라우저에 로그인 창이 열리고, 마치면 여기가 자동으로 바뀌어요.</p>${S.auth ? [['codex', 'Codex (ChatGPT 구독)'], ['claude', 'Claude (Claude 구독)']].map(([w, n]) => { const a = S.auth[w] || {}; const L = S.login[w]; const busy = L && ['opening', 'waiting', 'checking'].includes(L.state); return `<div class="card" style="max-width:640px;margin-bottom:12px"><h4>${n}<span class="r"><span class="st ${a.ok ? 'work' : 'wait'}">${a.ok ? '로그인됨' : busy ? '로그인하는 중' : a.installed ? '로그인 필요' : '프로그램 없음'}</span></span></h4><p class="md">${esc(a.text || '')}</p>${busy ? '' : `<div class="acts">${a.installed ? `<button class="btn ${a.ok ? '' : 'pri'}" data-act="authlogin" data-who="${w}">${a.ok ? '다시 로그인' : '로그인'}</button>${a.ok ? `<button class="btn" data-act="authlogout" data-who="${w}">로그아웃</button>` : ''}` : '<span class="crumb">강사에게 설치를 부탁하세요. 설치한 뒤 아래 다시 확인을 누르면 로그인 버튼이 나와요.</span>'}</div>`}${loginBox(w, L)}</div>`; }).join('') + `<button class="btn" data-act="authrefresh">${ic('refresh', 's')}다시 확인</button>` + pcCard(S.auth.pc) : '<p class="empty">확인하는 중…</p>'}`;
+  if (S.setTab === 'ai') page = `<h2>AI 로그인</h2><p class="lead">허브는 내 구독으로 일해요. 셋 중 하나만 로그인돼 있어도 돼요. 로그인을 누르면 브라우저에 로그인 창이 열리고, 마치면 여기가 자동으로 바뀌어요.</p>${S.auth ? [['codex', 'Codex (ChatGPT 구독)'], ['claude', 'Claude (Claude 구독)'], ['antigravity', 'Antigravity (구글 구독)']].map(([w, n]) => { const a = S.auth[w] || {}; const L = S.login[w]; const busy = L && ['opening', 'waiting', 'checking'].includes(L.state); return `<div class="card" style="max-width:640px;margin-bottom:12px"><h4>${n}<span class="r"><span class="st ${a.ok ? 'work' : 'wait'}">${a.ok ? '로그인됨' : busy ? '로그인하는 중' : a.installed ? '로그인 필요' : '프로그램 없음'}</span></span></h4><p class="md">${esc(a.text || '')}</p>${busy ? '' : `<div class="acts">${a.installed ? `<button class="btn ${a.ok ? '' : 'pri'}" data-act="authlogin" data-who="${w}">${a.ok ? '다시 로그인' : '로그인'}</button>${a.ok && w !== 'antigravity' ? `<button class="btn" data-act="authlogout" data-who="${w}">로그아웃</button>` : ''}` : w === 'antigravity' ? `<button class="btn pri" data-act="agyinstall" ${S.agyInstalling ? 'disabled' : ''}>${S.agyInstalling ? '설치하는 중… 1~3분 걸려요' : 'Antigravity 설치'}</button>` : '<span class="crumb">강사에게 설치를 부탁하세요. 설치한 뒤 아래 다시 확인을 누르면 로그인 버튼이 나와요.</span>'}</div>`}${loginBox(w, L)}</div>`; }).join('') + `<button class="btn" data-act="authrefresh">${ic('refresh', 's')}다시 확인</button>` + pcCard(S.auth.pc) : '<p class="empty">확인하는 중…</p>'}`;
   if (S.setTab === 'conn') page = connPage();
   if (S.setTab === 'skills') page = skillsPage();
   if (S.setTab === 'rules') page = rulesPage();
@@ -367,7 +367,7 @@ function connPage() {
 }
 // 로그인 진행 칸: 여는 중 → 브라우저에서 로그인(또는 코드 입력) → 자동으로 '로그인됨'
 // 서버가 알고 있는 로그인 진행 상태를 화면에 맞춘다(화면을 다시 열어도 코드·버튼이 그대로 보이게)
-function syncLogin() { for (const w of ['codex', 'claude']) { const v = S.auth?.login?.[w]; if (v) S.login[w] = v; else if (S.login[w] && S.login[w].state !== 'opening' && S.login[w].state !== 'failed') S.login[w] = null; } }
+function syncLogin() { for (const w of ['codex', 'claude', 'antigravity']) { const v = S.auth?.login?.[w]; if (v) S.login[w] = v; else if (S.login[w] && S.login[w].state !== 'opening' && S.login[w].state !== 'failed') S.login[w] = null; } }
 function loginBox(w, L) {
   if (!L) return '';
   const box = (inner) => `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">${inner}</div>`;
@@ -381,7 +381,7 @@ function loginBox(w, L) {
     <div class="acts"><button class="btn pri" data-act="authcopy" data-who="${w}" data-what="code">코드 복사</button><button class="btn" data-act="authopen" data-who="${w}">코드 입력 화면 열기</button><button class="btn" data-act="authcopy" data-who="${w}" data-what="url">주소 복사</button>${stop}</div>`);
   return box(`<p class="md">브라우저에 로그인 창을 열었어요. 로그인을 마치면 여기가 자동으로 로그인됨으로 바뀌어요.</p>
     <div class="acts"><button class="btn" data-act="authopen" data-who="${w}">로그인 창 다시 열기</button><button class="btn" data-act="authcopy" data-who="${w}" data-what="url">로그인 주소 복사</button>${w === 'codex' ? `<button class="btn" data-act="authdevice" data-who="codex">코드로 로그인</button>` : ''}${stop}</div>
-    ${w === 'codex' ? '<p class="crumb" style="margin-top:8px">창이 안 열리거나 로그인 뒤 오류 화면이 나오면 코드로 로그인을 눌러 보세요.</p>' : `<p class="md" style="margin-top:12px">브라우저에 긴 코드가 나오면 복사해서 여기에 붙여 넣으세요.</p><form data-form="authcode" data-who="claude" style="display:flex;gap:6px;margin-top:6px"><div class="field" style="flex:1"><input name="code" autocomplete="off" placeholder="코드 붙여 넣기" aria-label="로그인 코드"></div><button class="btn dark">확인</button></form>`}`);
+    ${w === 'codex' ? '<p class="crumb" style="margin-top:8px">창이 안 열리거나 로그인 뒤 오류 화면이 나오면 코드로 로그인을 눌러 보세요.</p>' : `<p class="md" style="margin-top:12px">${w === 'antigravity' ? '구글 로그인을 마치면 코드와 복사 버튼이 나와요. 복사해서 여기에 붙여 넣으세요.' : '브라우저에 긴 코드가 나오면 복사해서 여기에 붙여 넣으세요.'}</p><form data-form="authcode" data-who="${w}" style="display:flex;gap:6px;margin-top:6px"><div class="field" style="flex:1"><input name="code" autocomplete="off" placeholder="코드 붙여 넣기" aria-label="로그인 코드"></div><button class="btn dark">확인</button></form>`}`);
 }
 function pcCard(pc) {
   if (!pc) return '';
@@ -520,7 +520,8 @@ document.addEventListener('click', async (e) => {
     else if (a === 'reveal') await reveal(b.dataset.what);
     else if (a === 'revealroot') await reveal(b.dataset.what, true);
     else if (a === 'rename') { const v = prompt('새 작업 이름', S.task.title); if (v && v.trim()) { await api(`/api/tasks/${S.taskId}/rename`, { method: 'POST', body: { title: v } }); await load(); } }
-    else if (a === 'delete') { if (!confirm(`'${S.task.title}' 작업을 목록에서 지울까요? 폴더의 결과물은 남아요.`)) return; await api(`/api/tasks/${S.taskId}/delete`, { method: 'POST' }); S.task = null; S.taskId = null; S.pane = 'list'; await load(); toast('목록에서 지웠어요'); }
+    else if (a === 'delete') { const data = b.dataset.data === '1'; if (!confirm(data ? `'${S.task.title}' 작업을 데이터까지 지울까요?\n${S.task.picked ? '대화 기록과 붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : '대화 기록·붙인 사진·작업 폴더의 결과물 파일까지 지워요. 되돌릴 수 없어요.'}` : `'${S.task.title}' 작업을 목록에서 지울까요? 폴더의 결과물은 남아요.`)) return; const r = await api(`/api/tasks/${S.taskId}/delete`, { method: 'POST', body: { data } }); if (r.ok === false) return toast(r.msg); S.task = null; S.taskId = null; S.pane = 'list'; await load(); toast(data ? '데이터까지 지웠어요' : '목록에서 지웠어요'); }
+    else if (a === 'clearall') { const data = b.dataset.data === '1'; if (!confirm(data ? '모든 작업을 데이터까지 지울까요?\n대화 기록·붙인 사진과 허브가 만든 작업 폴더의 결과물 파일까지 지워요. 내가 고른 폴더의 파일은 남아요. 되돌릴 수 없어요.' : '대화 목록을 전부 지울까요?\n목록에서만 빼고, 결과물 파일은 그대로 남아요.')) return; const r = await api('/api/tasks-clear', { method: 'POST', body: { data } }); S.task = null; S.taskId = null; S.pane = 'list'; await load(); toast(r.msg || '지웠어요'); }
     else if (a === 'byfolder') { S.byFolder = b.dataset.v === '1'; try { localStorage.setItem('byFolder', S.byFolder ? '1' : ''); } catch {} render(); }
     else if (a === 'markedit') { S.markEdit = true; render(); }
     else if (a === 'makestaff') { S.view = 'today'; S.prefill = { where: 'today', title: '새 직원 만들기', text: '내 일에 맞는 AI 직원을 하나 만들고 싶어.\n맡기고 싶은 일: (여기에 적기)\n주로 넣어 줄 것: (메모, 사진, 엑셀 등)\n받고 싶은 결과: (글, 이미지, 표 등)' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); const i = ta.value.indexOf('('); if (i > 0) ta.setSelectionRange(i, ta.value.indexOf(')', i) + 1); } }, 30); }
@@ -531,6 +532,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'keydel') { if (!confirm('저장한 키를 지울까요?')) return; await api('/api/connections/key', { method: 'POST', body: { name: b.dataset.name, remove: true } }); S.conns = await api('/api/connections'); render(); toast('지웠어요'); }
     else if (a === 'osshire') { const o = (S.oss || []).find((x) => x.name === b.dataset.name); S.view = 'today'; S.prefill = { where: 'today', title: `${o.name} 써 보기`, text: o.say }; render(); }
     else if (a === 'authlogin' || a === 'authdevice') { const w = b.dataset.who; S.login[w] = { who: w, state: 'opening' }; render(); try { const r = await api(`/api/auth/${w}/login`, { method: 'POST', body: { mode: a === 'authdevice' ? 'device' : 'browser' } }); if (S.login[w]) S.login[w] = r.login || null; if (r.msg) toast(r.msg); } catch (e) { S.login[w] = { who: w, state: 'failed', note: '로그인 창을 열지 못했어요. 다시 눌러 주세요.' }; } render(); }
+    else if (a === 'agyinstall') { S.agyInstalling = true; render(); try { const r = await api('/api/auth/antigravity/install', { method: 'POST' }); toast(r.msg); S.auth = await api('/api/auth?fresh=1'); syncLogin(); } finally { S.agyInstalling = false; render(); } }
     else if (a === 'authlogout') { const r = await api(`/api/auth/${b.dataset.who}/logout`, { method: 'POST' }); S.login[b.dataset.who] = null; toast(r.msg); }
     else if (a === 'authcancel') { S.login[b.dataset.who] = null; render(); await api(`/api/auth/${b.dataset.who}/cancel`, { method: 'POST' }); }
     else if (a === 'authopen') { const r = await api(`/api/auth/${b.dataset.who}/open`, { method: 'POST' }); toast(r.msg); }
@@ -617,7 +619,7 @@ es.onmessage = async (m) => {
     else { if (S.upd) { S.upd.waiting = false; S.upd.updating = ev.step; } render(); }
   }
   if (ev.type === 'login') { const done = ev.login?.state === 'done'; S.login[ev.who] = done ? null : ev.login; if (done) toast('로그인됐어요'); if (S.view === 'settings' && S.setTab === 'ai') { const f = document.activeElement?.form?.dataset?.form === 'authcode'; const v = $('[data-form=authcode] input')?.value; render(); const i = $('[data-form=authcode] input'); if (i && v) { i.value = v; if (f) i.focus(); } } }
-  if (ev.type === 'auth') { api('/api/models').then((m) => { S.models = m; }).catch(() => {}); if (S.st) { S.st.auth = { codex: ev.codex, claude: ev.claude }; if (S.view === 'settings' && S.setTab === 'ai') { try { S.auth = await api('/api/auth'); syncLogin(); } catch {} } else S.auth = null; render(); } } // 화면을 비우지 않고 새 상태로 바꾼다
+  if (ev.type === 'auth') { api('/api/models').then((m) => { S.models = m; }).catch(() => {}); if (S.st) { S.st.auth = { codex: ev.codex, claude: ev.claude, antigravity: ev.antigravity }; if (S.view === 'settings' && S.setTab === 'ai') { try { S.auth = await api('/api/auth'); syncLogin(); } catch {} } else S.auth = null; render(); } } // 화면을 비우지 않고 새 상태로 바꾼다
   if (ev.type === 'learn') { S.learnBusy = false; S.pending = await api('/api/learn/pending'); await load(); toast(ev.ok ? `점검 끝 · 대화 ${ev.files}개에서 후보 ${ev.candidates}개` : '점검하지 못했어요. 잠시 뒤 다시 눌러 주세요'); }
   if (ev.type === 'continued') { await load(); if (ev.ok && ev.task === S.taskId) { await openTask(ev.to); toast('새 대화로 이어갔어요'); } else if (!ev.ok) toast('정리 카드를 못 받았어요. 다시 눌러 주세요'); }
 };

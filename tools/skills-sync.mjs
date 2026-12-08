@@ -7,7 +7,8 @@ import { REPO, PLATFORM, hubHome, codexHome, workRoot, has, copyDir, args, myRul
 const a = args();
 const manifest = JSON.parse(fs.readFileSync(path.join(REPO, 'skills', 'manifest.json'), 'utf8'));
 const haveOrca = has('orca');
-const targets = [path.join(codexHome(), 'skills'), path.join(workRoot(), '.claude', 'skills')];
+// Antigravity는 --add-dir 로 받은 작업 루트의 .agents/skills 와 AGENTS.md 를 읽는다(맥 실측)
+const targets = [path.join(codexHome(), 'skills'), path.join(workRoot(), '.claude', 'skills'), path.join(workRoot(), '.agents', 'skills')];
 
 const installed = [], skipped = [];
 for (const s of manifest.skills) {
@@ -37,6 +38,7 @@ if (!a.dry) {
   } catch {}
   fs.writeFileSync(path.join(codexHome(), 'AGENTS.md'), rules + staff + personal + note);
   fs.writeFileSync(path.join(workRoot(), 'CLAUDE.md'), rules + staff + personal + note);
+  fs.writeFileSync(path.join(workRoot(), 'AGENTS.md'), rules + staff + personal + note);
   // 내 직원(my/staff): 사용자가 AI와 대화로 만든 직원
   const mine = path.join(myDir(), 'staff');
   if (fs.existsSync(mine)) for (const n of fs.readdirSync(mine)) { if (!/^[\w.-]+$/.test(n) || !fs.existsSync(path.join(mine, n, 'SKILL.md'))) continue; for (const t of targets) { fs.rmSync(path.join(t, n), { recursive: true, force: true }); copyDir(path.join(mine, n), path.join(t, n)); } installed.push(n + '(내 직원)'); }
