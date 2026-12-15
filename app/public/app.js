@@ -120,7 +120,7 @@ function topbar() {
   const tab = (v, icon, name, extra = '') => `<button class="tab ${S.view === v ? 'on' : ''}" data-act="go" data-v="${v}">${ic(icon)}${name}${extra}</button>`;
   const tabs = tab('today', 'home', '오늘') + tab('work', 'layers', '내 작업', `<span class="c num">${tasks.length}</span>${w ? '<span class="dot work"></span>' : ''}`) + tab('staff', 'users', 'AI 직원') + tab('settings', 'gear', '설정');
   return `<div class="top"><span class="mark">AI</span><div class="tabs">${tabs}</div><span class="sp"></span>
-  <div class="top-r">${S.st.pending ? `<button class="waiting" data-act="settings" data-tab="learn"><span class="dot wait"></span>규칙 후보 <b class="num">${S.st.pending}</b></button>` : ''}
+  <div class="top-r">${S.st.pending ? `<button class="waiting" data-act="settings" data-tab="learn"><span class="dot wait"></span>규칙·스킬 후보 <b class="num">${S.st.pending}</b></button>` : ''}
   <button class="me" data-act="settings" data-tab="me">${esc(S.st.me || '이름')}</button></div></div>`;
 }
 
@@ -238,7 +238,7 @@ function splitHtml() {
     const busy = t.status === 'working';
     return `<div class="spl" data-id="${id}"><div class="th"><button class="btn mob-only" data-act="pane" data-p="list" aria-label="목록으로">${ic('back', 's')}</button><span class="dot ${busy ? 'work' : t.status === 'error' ? 'err' : 'idle'}"></span><h3 title="${esc(t.title)}">${esc(t.title)}</h3>${rtChip(t)}${ctxChip(t)}${busy ? '<span class="st work">AI가 일하는 중</span>' : ''}<span class="sp"></span><button class="btn" data-act="splone" data-id="${id}" title="이 대화만 크게 보기">${ic('eye', 's')}</button><button class="btn" data-act="splx" data-id="${id}" title="이 칸 닫기" aria-label="이 칸 닫기">×</button></div>
      <div class="chat" data-chat="${id}">${chatHtml(t) || '<p class="empty">아직 대화가 없어요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
-     <div class="comp"><form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="이어서 할 말 · Enter로 보내기" ${busy ? 'disabled' : ''}></textarea><div class="ctl">${busy ? '' : attBtn('p-' + id)}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : `<button class="send" aria-label="보내기">${ic('up')}</button>`}</div></form></div></div>`;
+     <div class="comp">${queueHtml(t)}<form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요' : '이어서 할 말 · Enter로 보내기'}"></textarea><div class="ctl">${attBtn('p-' + id)}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
   };
   const slots = ids.map(pane);
   if (ids.length < 2) slots.push(`<div class="spl slot"><p class="empty">왼쪽 목록에서 작업을 누르면<br>이 칸에 들어와요.</p></div>`);
@@ -277,6 +277,14 @@ function chatHtml(t) {
   flush();
   return out.join('');
 }
+// 다음에 할 말: AI가 일하는 동안 보낸 말. 끝나면 서버가 이어서 보낸다
+function queueHtml(t) {
+  const q = t.queue || []; if (!q.length) return '';
+  const busy = t.status === 'working';
+  const note = busy ? (t.runtime === 'aside' ? '지금 일이 끝나면 보내요' : '지금 일이 끝나면 저절로 보내요') : '멈춰서 아직 안 보냈어요';
+  const btn = busy && t.runtime === 'aside' ? '' : `<button type="button" class="btn sm" data-act="qnow" data-id="${t.id}" ${busy ? 'title="하던 일을 잠깐 멈추고 이 말부터 전해요"' : ''}>${busy ? '지금 바로 전하기' : '보내기'}</button>`;
+  return `<div class="queue"><div class="qh"><b>다음에 할 말 ${q.length}개</b><span>${note}</span><span class="sp"></span>${btn}</div>${q.map((x) => `<div class="qi"><span class="qt">${(x.images || []).length ? `[사진 ${x.images.length}장] ` : ''}${esc(x.text)}</span><button type="button" data-act="qdel" data-id="${t.id}" data-q="${x.id}" aria-label="이 말 지우기" title="이 말 지우기">×</button></div>`).join('')}</div>`;
+}
 // 예약: 허브가 켜져 있을 때만 정해진 시각에 이 대화로 같은 말을 보낸다
 const DAYS = { daily: '매일', weekdays: '평일(월~금)' };
 const schedLabel = (sc) => sc && sc.on ? `${DAYS[sc.days] || '매일'} ${sc.time}` : '';
@@ -305,8 +313,8 @@ function taskMain() {
    <button class="btn mob-only" data-act="pane" data-p="side" aria-label="미리보기">${ic('eye', 's')}</button></div>${band}
    <div class="chat" id="chat">${chatHtml(t) || '<p class="empty">아래에 맡길 일을 적어 주세요. 허브에 있는 AI 직원(스킬)을 AI가 알아서 불러 써요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
    ${markBar(t)}
-   <div class="comp"><form class="box" data-form="send">${attStrip('send-' + t.id)}<textarea name="text" aria-label="메시지" placeholder="이어서 할 말 · Enter로 보내기, Shift+Enter 줄바꿈 · 캡처는 붙여 넣기" ${busy ? 'disabled' : ''}></textarea>
-   <div class="ctl">${busy ? '' : attBtn('send-' + t.id)}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : `<button class="send" aria-label="보내기">${ic('up')}</button>`}</div></form></div></div>`;
+   <div class="comp">${queueHtml(t)}<form class="box" data-form="send" data-id="${t.id}">${attStrip('send-' + t.id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요 · 지금 일이 끝나면 이어서 해요' : '이어서 할 말 · Enter로 보내기, Shift+Enter 줄바꿈 · 캡처는 붙여 넣기'}"></textarea>
+   <div class="ctl">${attBtn('send-' + t.id)}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
 }
 function sidePanel() {
   const t = S.task; let pane = '';
@@ -346,7 +354,7 @@ function staffView() {
 
 // ── 설정 ──
 function settingsView() {
-  const tabs = [['me', '내 정보'], ['ai', 'AI 로그인'], ['conn', '연결'], ['skills', '내 PC 스킬'], ['rules', '규칙'], ['learn', '자동 점검']];
+  const tabs = [['me', '내 정보'], ['ai', 'AI 로그인'], ['conn', '연결'], ['skills', '내 PC 스킬'], ['rules', '규칙·스킬'], ['learn', '자동 점검']];
   const nav = `<div class="nav">${tabs.map(([k, n]) => `<button class="ni ${S.setTab === k ? 'on' : ''}" data-act="settab" data-tab="${k}">${n}${k === 'learn' && S.st.pending ? `<span class="c num">${S.st.pending}</span>` : ''}</button>`).join('')}</div>`;
   let page = '';
   const back = `<button class="btn mob-only" data-act="pane" data-p="nav" style="margin-bottom:12px">${ic('back', 's')}설정</button>`;
@@ -406,20 +414,22 @@ function skillsPage() {
   <div class="acts" style="margin:0 0 4px"><button class="btn pri" data-act="scan">${ic('search', 's')}내 PC 스킬 찾기</button></div>${scanHtml}`;
 }
 function rulesPage() {
-  const r = S.rules; if (!r) return '<h2>규칙</h2><p class="empty">불러오는 중…</p>';
+  const r = S.rules; if (!r) return '<h2>규칙·스킬</h2><p class="empty">불러오는 중…</p>';
   const mine = String(r.personal || '').split('\n').filter((l) => /^\s*-\s+/.test(l)).map((l) => l.replace(/^\s*-\s+/, '').replace(/\s*\(\d{4}-\d{2}-\d{2}, 근거:.*\)\s*$/, ''));
-  return `<h2>규칙</h2><p class="lead">AI가 일을 시작할 때마다 읽는 약속이에요. 내 규칙은 대화하면서 "앞으로 이렇게 해 줘"라고 말하고, 자동 점검에서 골라 쌓아요.</p>
+  const sk = r.skills || [];
+  return `<h2>규칙·스킬</h2><p class="lead">규칙은 어떤 일을 하든 늘 지키는 짧은 약속이고, 스킬은 특정한 일을 할 때만 꺼내 쓰는 작업 순서예요. 대화하면서 "앞으로 이렇게 해 줘"나 "이 순서를 스킬로 저장해 줘"라고 말하면 AI가 나눠서 저장해요.</p>
   <div class="card"><h4>내 규칙<span class="r num">${mine.length}줄</span></h4>${mine.length ? `<ol class="rules">${mine.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : '<p class="empty">아직 없어요. 자동 점검에서 고르면 여기에 쌓여요.</p>'}</div>
+  <div class="card" style="margin-top:12px"><h4>내 스킬<span class="r num">${sk.length}개</span></h4>${sk.length ? `<ul class="rules">${sk.map((x) => `<li><b>${esc(x.title)}</b>${x.desc ? `<br><span class="md">${esc(x.desc)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="empty">아직 없어요. 잘된 일이 있으면 그 대화에서 "방금 한 순서를 스킬로 저장해 줘"라고 말해 보세요.</p>'}</div>
   <details class="card" style="margin-top:12px"><summary><b>허브 기본 규칙</b> <span class="crumb">모든 수강생 공통</span></summary><div class="mdview" style="padding:8px 0 0">${md(r.text)}</div></details>`;
 }
 function learnPage() {
   const on = S.st.learnConsent;
-  return `<h2>자동 점검</h2><p class="lead">이 PC에서 AI와 나눈 대화를 훑어, 규칙이 될 만한 말을 후보로 보여 줘요. 대화 원문은 이 PC 밖으로 나가지 않아요.</p>
+  return `<h2>자동 점검</h2><p class="lead">이 PC에서 AI와 나눈 대화를 훑어, 규칙이나 스킬이 될 만한 말을 후보로 보여 줘요. 대화 원문은 이 PC 밖으로 나가지 않아요.</p>
   <div class="card" style="max-width:640px"><label class="toggle"><input type="checkbox" data-act="consent" ${on ? 'checked' : ''}>내 대화 기록 점검에 동의해요 (언제든 끌 수 있어요)</label>
   <div class="acts"><button class="btn pri" data-act="learnscan" ${!on || S.learnBusy ? 'disabled' : ''}>${ic('spark', 's')}${S.learnBusy ? '점검 중…' : '지금 점검 (최근 7일)'}</button></div></div>
   <div style="margin-top:16px">${S.pending.map((c) => `<div class="cand"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="st done">${c.kind === 'skill' ? '스킬' : '규칙'}</span><b>${esc(c.title)}</b></div>
-   <p style="margin-top:6px">${esc(c.text)}</p>${(c.evidence || []).length ? `<details class="more"><summary>내가 한 말 ${c.evidence.length}개 보기</summary>${c.evidence.map((e) => `<p class="q">“${esc(e)}”</p>`).join('')}</details>` : ''}
-   <div class="acts"><button class="btn dark" data-act="decide" data-id="${c.id}" data-c="personal">${c.kind === 'skill' ? '내 스킬로 넣기' : '내 규칙으로 넣기'}</button><button class="btn" data-act="decide" data-id="${c.id}" data-c="discard">버리기</button></div></div>`).join('') || '<p class="empty">후보가 없어요. 동의한 뒤 지금 점검을 눌러 보세요.</p>'}</div>`;
+   <p style="margin-top:6px">${esc(c.text)}</p>${c.kind === 'skill' && Array.isArray(c.steps) && c.steps.length ? `<ol class="rules">${c.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}${(c.evidence || []).length ? `<details class="more"><summary>내가 한 말 ${c.evidence.length}개 보기</summary>${c.evidence.map((e) => `<p class="q">“${esc(e)}”</p>`).join('')}</details>` : ''}
+   <div class="acts">${(c.kind === 'skill' ? ['skill', 'rule'] : ['rule', 'skill']).map((k, i) => `<button class="btn ${i ? '' : 'dark'}" data-act="decide" data-id="${c.id}" data-c="${k}">${k === 'skill' ? '스킬로 저장' : '규칙으로 저장'}</button>`).join('')}<button class="btn" data-act="decide" data-id="${c.id}" data-c="discard">버리기</button></div></div>`).join('') || '<p class="empty">후보가 없어요. 동의한 뒤 지금 점검을 눌러 보세요.</p>'}</div>`;
 }
 
 // ── 아래 줄: 구독 사용량 ──
@@ -450,22 +460,56 @@ function placeNative() {
 window.addEventListener('resize', () => placeNative());
 function mtab() { const b = (v, icon, n) => `<button class="${S.view === v ? 'on' : ''}" data-act="go" data-v="${v}">${ic(icon)}${n}</button>`; return `<div class="mtab">${b('today', 'home', '오늘')}${b('work', 'layers', '작업')}${b('staff', 'users', 'AI 직원')}${b('settings', 'gear', '설정')}</div>`; }
 
+// 화면을 새로 그리되, 지금 글을 쓰고 있는 입력칸은 떼어 내지 않는다.
+// (AI가 일하는 동안 화면이 계속 바뀌는데, 입력칸을 새로 만들면 한글 조합이 끊기고 커서가 사라진다)
+// 입력칸까지 가는 길에 있는 상자는 그대로 두고 그 앞뒤만 새것으로 바꾼다.
+function paint(html) {
+  const root = $('#root'); const act = document.activeElement;
+  const ta = act?.matches?.('[data-form=send] textarea, [data-form=psend] textarea') ? act : $('[data-form=send] textarea'); const f = ta?.form;
+  if (f && root.contains(f)) {
+    const tpl = document.createElement('template'); tpl.innerHTML = html;
+    const next = tpl.content.querySelector(`[data-form=${f.dataset.form}][data-id="${f.dataset.id}"] textarea`);
+    const chain = (el, top) => { const a = []; for (let x = el; x && x !== top; x = x.parentNode) a.unshift(x); return a; };
+    const A = chain(ta, root), B = next ? chain(next, tpl.content) : [];
+    if (next && A.length === B.length && A.every((x, i) => x.tagName === B[i].tagName)) {
+      for (let i = 0; i < A.length; i++) {
+        const a = A[i], b = B[i];
+        const before = [], after = []; let seen = false;
+        for (const n of [...b.parentNode.childNodes]) { if (n === b) seen = true; else (seen ? after : before).push(n); }
+        for (const n of [...a.parentNode.childNodes]) if (n !== a) n.remove();
+        a.before(...before); a.after(...after);
+        for (const at of [...a.attributes]) if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+        for (const at of b.attributes) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+      }
+      return;
+    }
+  }
+  root.innerHTML = html;
+}
+// 버튼을 누르고 있는 사이 화면이 바뀌면 누른 버튼이 사라져 클릭이 먹지 않는다 → 손을 뗄 때까지(길어도 3초) 미룬다
+let pressing = 0, renderLater = false;
+const pressEnd = () => { clearTimeout(pressing); pressing = 0; if (renderLater) setTimeout(() => { if (renderLater && !pressing) render(); }, 0); };
+document.addEventListener('pointerdown', () => { clearTimeout(pressing); pressing = setTimeout(pressEnd, 3000); }, true);
+for (const k of ['pointerup', 'pointercancel']) document.addEventListener(k, pressEnd, true);
+window.addEventListener('blur', pressEnd);
 function render() {
   if (!S.st) return;
-  const draft = $('[data-form=send] textarea')?.value;
+  if (pressing) { renderLater = true; return; }
+  renderLater = false;
+  const sendF = $('[data-form=send]'); const draft = sendF?.elements.text.value, draftId = sendF?.dataset.id;
   const pdrafts = [...document.querySelectorAll('[data-form=psend]')].map((f) => [f.dataset.id, f.elements.text.value, document.activeElement === f.elements.text]);
   const pscroll = Object.fromEntries([...document.querySelectorAll('[data-chat]')].map((c) => [c.dataset.chat, c.scrollHeight - c.scrollTop - c.clientHeight < 40]));
   const forms = [...document.querySelectorAll('[data-form=newtask]')].map((f) => [f.dataset.where, f.elements.title.value, f.elements.text.value, f.elements.runtime.value, f.elements.model?.value || '']);
   const foc = document.activeElement; const focSel = foc?.dataset?.dirq ? `[data-dirq="${foc.dataset.dirq}"]` : foc?.form?.dataset?.form === 'newtask' ? `[data-form=newtask][data-where="${foc.form.dataset.where}"] [name="${foc.name}"]` : null;
   const body = S.view === 'today' ? `<div class="body">${todayView()}</div>` : S.view === 'work' ? workView() : S.view === 'staff' ? `<div class="body">${staffView()}</div>` : settingsView();
-  $('#root').innerHTML = topbar() + body + `<div class="sb" id="sb">${sbHtml()}</div>` + mtab() + (!S.st.me ? meModal() : (!S.st.introSeen || S.introOpen) ? introModal() : '');
+  paint(topbar() + body + `<div class="sb" id="sb">${sbHtml()}</div>` + mtab() + (!S.st.me ? meModal() : (!S.st.introSeen || S.introOpen) ? introModal() : ''));
   if (!S.prefill) for (const [w, ti, tx, rt, mo] of forms) { const f = $(`[data-form=newtask][data-where="${w}"]`); if (f) { const E = f.elements; E.title.value = ti; E.text.value = tx; if (!E.runtime.querySelector(`option[value="${rt}"]`)?.disabled) E.runtime.value = rt; if (E.model) { E.model.innerHTML = modelOpts(E.runtime.value, mo); } } }
   S.prefill = null;
   if (focSel) { const el = $(focSel); if (el) { el.focus(); try { const n = el.value.length; el.setSelectionRange(n, n); } catch {} } }
   const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
   for (const el of document.querySelectorAll('[data-chat]')) if (pscroll[el.dataset.chat] !== false) el.scrollTop = el.scrollHeight;
-  for (const [id, v, f] of pdrafts) { const el = $(`[data-form=psend][data-id="${id}"] textarea`); if (el) { if (v) el.value = v; if (f) el.focus(); } }
-  const ta = $('[data-form=send] textarea'); if (ta && draft) ta.value = draft;
+  for (const [id, v, f] of pdrafts) { const el = $(`[data-form=psend][data-id="${id}"] textarea`); if (el) { if (v && el.value !== v) el.value = v; if (f && document.activeElement !== el) el.focus(); } }
+  const ta = $('[data-form=send] textarea'); if (ta && draft && ta.form.dataset.id === draftId && ta.value !== draft) ta.value = draft;
   renderUpd();
   { const md = $('.modal'); if (md && !md.contains(document.activeElement)) md.querySelector('input,button')?.focus(); }
   placeNative();
@@ -515,6 +559,8 @@ document.addEventListener('click', async (e) => {
     else if (a === 'splx') { S.splitIds = S.splitIds.filter((x) => x !== b.dataset.id); delete S.splitTasks[b.dataset.id]; saveSplit(); render(); }
     else if (a === 'splone') { S.split = false; saveSplit(); await openTask(b.dataset.id); }
     else if (a === 'pstop') { b.disabled = true; await api(`/api/tasks/${b.dataset.id}/stop`, { method: 'POST' }); }
+    else if (a === 'qnow') { b.disabled = true; await api(`/api/tasks/${b.dataset.id}/queue-now`, { method: 'POST' }); }
+    else if (a === 'qdel') { await api(`/api/tasks/${b.dataset.id}/queue-del`, { method: 'POST', body: { id: b.dataset.q } }); }
     else if (a === 'dirtoggle') { const w = b.dataset.where; const d = (S.dir[w] = S.dir[w] || {}); d.open = !d.open; render(); if (d.open) { setTimeout(() => $(`[data-dirq="${w}"]`)?.focus(), 30); loadDirs(w, d.q || ''); } }
     else if (a === 'dirpick') { const w = b.dataset.where; const d = (S.dir[w] = S.dir[w] || {}); d.path = b.dataset.path; d.open = false; render(); }
     else if (a === 'attdel') { (S.att[b.dataset.k] || []).splice(Number(b.dataset.i), 1); render(); }
@@ -553,7 +599,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'authrefresh') { S.auth = null; render(); S.auth = await api('/api/auth?fresh=1'); syncLogin(); await load(); }
     else if (a === 'scan') { S.scanBusy = true; render(); S.scan = await api('/api/skills/scan', { method: 'POST' }); S.scanBusy = false; render(); }
     else if (a === 'learnscan') { S.learnBusy = true; render(); await api('/api/learn/scan', { method: 'POST', body: { days: 7 } }); }
-    else if (a === 'decide') { const r = await api('/api/learn/decide', { method: 'POST', body: { id: b.dataset.id, choice: b.dataset.c } }); toast(r.choice === 'discard' ? '버렸어요' : r.ok ? '넣었어요' : (r.msg || '넣지 못했어요')); S.pending = await api('/api/learn/pending'); S.rules = null; await load(); }
+    else if (a === 'decide') { const r = await api('/api/learn/decide', { method: 'POST', body: { id: b.dataset.id, choice: b.dataset.c } }); toast(r.choice === 'discard' ? '버렸어요' : r.ok ? (r.choice === 'skill' ? '내 스킬에 저장했어요' : '내 규칙에 저장했어요') : (r.msg || '넣지 못했어요')); S.pending = await api('/api/learn/pending'); S.rules = null; await load(); }
   } catch (err) { toast(err.message); S.scanBusy = false; render(); }
 });
 document.addEventListener('change', async (e) => { const el = e.target; if (el.matches?.('[data-rtsel]')) { const ms = el.form.elements.model; if (ms) ms.innerHTML = modelOpts(el.value); return; } if (el.dataset?.attin) { await addImages(el.dataset.attin, el.files); el.value = ''; return; } if (el.dataset.act === 'consent') { await api('/api/learn/consent', { method: 'POST', body: { on: el.checked } }); await load(); } });
@@ -609,7 +655,7 @@ document.addEventListener('submit', async (e) => {
 });
 async function loadSetTab() {
   try {
-    if (S.setTab === 'rules' && !S.rules) S.rules = await api('/api/rules');
+    if (S.setTab === 'rules') S.rules = await api('/api/rules');
     if (S.setTab === 'learn') S.pending = await api('/api/learn/pending');
     if (S.setTab === 'ai' && !S.auth) { S.auth = await api('/api/auth'); syncLogin(); }
     if (S.setTab === 'conn') S.conns = await api('/api/connections');
@@ -622,6 +668,7 @@ const es = new EventSource('/api/events');
 es.onmessage = async (m) => {
   const ev = JSON.parse(m.data);
   if (ev.type === 'msg' && S.split && S.splitTasks[ev.task]) { S.splitTasks[ev.task].messages.push(ev.msg); if (S.view === 'work') render(); }
+  if (ev.type === 'queue') { let hit = false; for (const t of [S.task, S.splitTasks[ev.task]]) if (t && t.id === ev.task) { t.queue = ev.queue; t.queueHeld = ev.held; hit = true; } if (hit && S.view === 'work') render(); }
   if (ev.type === 'status' && S.split && S.splitTasks[ev.task]) await loadSplit(ev.task);
   if (ev.type === 'msg' && ev.task === S.taskId && S.task) { S.task.messages.push(ev.msg); if (ev.msg.kind === 'file' || ev.msg.text?.startsWith('파일')) S.files = await api(`/api/tasks/${S.taskId}/files`); render(); }
   if (ev.type === 'status') { await load(); if (ev.task === S.taskId && ev.status !== 'working') { S.files = await api(`/api/tasks/${S.taskId}/files`); const h = S.files.find((f) => /\.html?$/i.test(f.name)); if (h && !S.previewSrc) await setPreview(fileUrl(h.name)); render(); loadUsage(); } }

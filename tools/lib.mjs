@@ -19,6 +19,21 @@ export const codexHome = () => path.join(hubHome(), 'codex-home');
 export const workRoot = () => path.join(hubHome(), 'work');
 // 내 규칙 파일: AI가 대화 중에 직접 한 줄씩 보탤 수 있게 이 폴더만 쓰기 허용(Codex writable_roots, Claude --add-dir)
 export const myDir = () => path.join(hubHome(), 'my');
+// 내 스킬: 특정 일을 할 때 쓰는 작업 순서. 규칙(rules.md 한 줄)과 따로, 스킬마다 폴더 하나로 둔다. 개인 스킬을 PC에서 찾아 넣은 것은 personal-skills 에 있다.
+export const mySkillsDir = () => path.join(myDir(), 'skills');
+export function mySkills() {
+  const out = [];
+  for (const dir of [mySkillsDir(), path.join(hubHome(), 'personal-skills')]) {
+    let names = []; try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names) {
+      const f = path.join(dir, n, 'SKILL.md'); let t, at; try { t = fs.readFileSync(f, 'utf8'); at = fs.statSync(f).mtimeMs; } catch { continue; }
+      const fm = (t.match(/^\uFEFF?---\s*\n([\s\S]*?)\n---/) || [])[1] || '';
+      const get = (k) => { const v = ((fm.match(new RegExp(`^${k}:\\s*(.+)$`, 'm')) || [])[1] || '').trim(); if (v.startsWith('"')) { try { return JSON.parse(v); } catch {} } return v.replace(/^["']|["']$/g, ''); };
+      if (!out.some((x) => x.skill === n)) out.push({ skill: n, title: get('title') || get('name') || n, desc: get('description'), dir: path.join(dir, n), at });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
 export function myRulesFile() {
   const f = path.join(myDir(), 'rules.md');
   try {

@@ -7,7 +7,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { REPO, PLATFORM, hubHome, codexHome, workRoot, codexCommand, codexEnv, claudeCommand, asideCommand, agyCommand, cliSpawnArgs, pcCheck, modelArgs, myDir, myStatus, ensureMy } from '../tools/lib.mjs';
+import { REPO, PLATFORM, hubHome, codexHome, workRoot, codexCommand, codexEnv, claudeCommand, asideCommand, agyCommand, cliSpawnArgs, pcCheck, modelArgs, myDir, mySkills, myStatus, ensureMy } from '../tools/lib.mjs';
 import * as keys from '../tools/keys.mjs';
 import * as learn from './learn.mjs';
 import * as sess from './sessions.mjs';
@@ -134,7 +134,7 @@ sweepRuns();
 // 허브가 꺼질 때 돌던 AI도 같이 끈다(그대로 두면 화면엔 '멈췄어요'인데 뒤에서 계속 일한다)
 process.on('exit', () => { for (const r of running.values()) killGroupSync(r && r.pid); try { fs.rmSync(RUN_PIDS, { force: true }); } catch {} });
 // 허브가 꺼졌다 켜지면 돌던 AI는 위에서 껐다. '하는 중'으로 남은 작업을 멈춘 것으로 바꿔 둔다.
-for (const t of allTasks()) if (t.status === 'working') { t.status = 'done'; t.messages.push({ ts: new Date().toISOString(), role: 'warn', text: '허브가 다시 켜지면서 이 일은 멈췄어요. 이어서 하려면 다시 말을 보내 주세요.' }); writeTask(t); }
+for (const t of allTasks()) if (t.status === 'working') { t.status = 'done'; t.messages.push({ ts: new Date().toISOString(), role: 'warn', text: '허브가 다시 켜지면서 이 일은 멈췄어요. 이어서 하려면 다시 말을 보내 주세요.' }); if (t.queue?.length) t.queueHeld = true; writeTask(t); }
 // 스킬을 불렀으면 한 줄로 보여 준다(같은 스킬은 한 번만)
 function skillUsed(t, name) {
   if ((t.skillsUsed || []).includes(name)) return;
@@ -147,6 +147,7 @@ function skillLabel(name) {
   const s = (staffCache.staff || []).find((x) => x.skill === name);
   if (s) return `${s.name} (${name})`;
   try { const mine = myStaff().find((x) => x.skill === name); if (mine) return `내 직원 ${mine.name} (${name})`; } catch {}
+  try { const k = mySkills().find((x) => x.skill === name); if (k) return `내 스킬 ${k.title} (${name})`; } catch {}
   try { const m = JSON.parse(fs.readFileSync(path.join(REPO, 'skills', 'manifest.json'), 'utf8')).skills.find((x) => x.name === name); if (m) return `${m.desc} (${name})`; } catch {}
   return name;
 }
@@ -198,7 +199,9 @@ function runClaudeTurn(t, text, imgs = []) {
   // 사진이 있으면 글과 사진을 한 메시지(stream-json)로 넘긴다. Claude가 따로 파일을 열 필요가 없다.
   if (imgs.length) a.push('--input-format', 'stream-json');
   const c = cliSpawnArgs(claudeCommand(), a);
-  const p = spawn(c.cmd, c.args, { cwd: t.cwd, shell: c.shell, detached: GROUP, windowsHide: true });
+  // 허브가 만든 작업 폴더는 작업마다 새로 생겨 Claude 자체 메모리에 적으면 다음 작업에서 못 꺼낸다 → 끄고 내 규칙·내 스킬에만 저장하게 한다. 내가 고른 실제 폴더는 그대로 둔다.
+  const env = t.picked || t.imported ? process.env : { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
+  const p = spawn(c.cmd, c.args, { cwd: t.cwd, env, shell: c.shell, detached: GROUP, windowsHide: true });
   p.on('error', (e) => { p.spawnErr = String(e && e.code === 'ENOENT' ? 'ENOENT' : e); });
   p.stdin.on('error', () => {});
   if (imgs.length) {
@@ -307,13 +310,21 @@ function finish(id, code, err) {
   const r = running.get(id); running.delete(id); live.delete(id); noteRun(id, null);
   const t = readTask(id);
   t.status = code === 0 ? 'done' : 'error';
-  if (r && r.stopped) { t.status = 'done'; pushMsg(t, { role: 'warn', text: '멈췄어요. 이어서 하려면 다시 말을 보내 주세요.' }); }
+  const now = !!(r && r.now && !r.stopped); // '지금 바로 전하기'로 잠깐 멈춘 턴: 오류가 아니다
+  if (now) { t.status = 'done'; writeTask(t); }
+  else if (r && r.stopped) { t.status = 'done'; pushMsg(t, { role: 'warn', text: '멈췄어요. 이어서 하려면 다시 말을 보내 주세요.' }); }
   else if (code !== 0) { const f = friendlyError(t.runtime, err, !!t.model); if (t.runtime === 'codex' && !t.codexPersonal && STALE_RE.test(String(err || ''))) { markCodexStale(); f.kind = 'login'; f.text = 'Codex 로그인이 끊겼어요. 설정 › AI 로그인에서 다시 로그인한 뒤 보내 주세요.'; refreshAuth(true); } pushMsg(t, { role: 'warn', kind: f.kind, text: f.text, detail: String(err).trim().split('\n').slice(-3).join(' ').slice(0, 300) }); }
   else { writeTask(t); if (t.runtime === 'codex' && !t.codexPersonal && codexStale()) { clearCodexStale(); refreshAuth(true); } }
   emit({ type: 'status', task: id, status: t.status });
   usageCache.codex.at = 0; // 다음 조회 때 남은 양 새로 읽기
   try { syncMyStaff(); } catch (e) { console.error('[내 직원]', e.message); }
   const fn = afterTurn.get(id); if (fn) { afterTurn.delete(id); try { fn(code); } catch (e) { console.error('[이어가기 오류]', e); } }
+  // 일하는 동안 쌓인 '다음에 할 말'을 이어서 보낸다. 멈췄거나 실패한 뒤에는 저절로 보내지 않고 남겨 둔다(화면에서 보내기).
+  const q = readTask(id);
+  if (q.queue?.length && !running.has(id)) {
+    if (now || (code === 0 && !(r && r.stopped) && !q.queueHeld)) flushQueue(q, { cut: now });
+    else if (!q.queueHeld) { q.queueHeld = true; writeTask(q); emitQueue(q); }
+  }
   if (restartPending && !running.size) setTimeout(() => maybeRestart('기다리던 작업 끝남'), 1000);
   if (updateWait && !busy()) setTimeout(tryUpdate, 1000); // 기다리던 업데이트를 이어서
 }
@@ -351,14 +362,15 @@ function myStaff() {
   return out.sort((a, b) => a.at - b.at);
 }
 let myStaffSig = '';
+const mineSig = () => [...myStaff(), ...mySkills()].map((x) => x.skill + ':' + x.at).join('|'); // 내 직원 + 내 스킬
 function syncMyStaff(force) {
-  const sig = myStaff().map((x) => x.skill + ':' + x.at).join('|');
+  const sig = mineSig();
   if (!force && sig === myStaffSig) return; myStaffSig = sig;
   const r = spawnSync(process.execPath, [path.join(REPO, 'tools', 'skills-sync.mjs')], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, AIHUB_HOME: hubHome() } });
   if (r.status !== 0) console.error('[내 직원] 스킬 다시 깔기 실패', (r.stderr || r.stdout || '').slice(-300));
 }
 // 켤 때: 다른 PC에서 옮겨 온 내 직원처럼 스킬 자리에 아직 없는 직원이 있으면 바로 깐다
-setTimeout(() => { try { const L = myStaff(); const miss = L.some((x) => !fs.existsSync(path.join(codexHome(), 'skills', x.skill, 'SKILL.md'))); if (miss) syncMyStaff(true); else myStaffSig = L.map((x) => x.skill + ':' + x.at).join('|'); } catch (e) { console.error('[내 직원]', e.message); } }, 0);
+setTimeout(() => { try { const L = [...myStaff(), ...mySkills()]; const miss = L.some((x) => !fs.existsSync(path.join(codexHome(), 'skills', x.skill, 'SKILL.md'))); if (miss) syncMyStaff(true); else myStaffSig = mineSig(); } catch (e) { console.error('[내 직원]', e.message); } }, 0);
 
 // ── 고를 수 있는 모델 ──
 // 기본은 맨 위. Codex는 구독이 내려 준 목록(models_cache.json) 순서 그대로, Claude는 별칭.
@@ -416,7 +428,7 @@ function saveImages(t, list) {
 }
 
 function send(t, text, { show = null, internal = false, images = [] } = {}) {
-  if (running.has(t.id)) throw new Error('이 태스크는 AI가 아직 답하는 중이에요');
+  if (running.has(t.id) && internal) throw new Error('이 태스크는 AI가 아직 답하는 중이에요');
   if (updating) throw new Error('허브를 업데이트하는 중이에요. 다시 켜진 뒤에 보내 주세요');
   if (t.runtime === 'codex' && !t.codexPersonal && !hubCodexReady()) throw Object.assign(new Error(CODEX_LOGIN_MSG), { code: 'CODEX_LOGIN' });
   if (images.length && t.runtime === 'aside') throw new Error('Aside 대화에는 사진을 보낼 수 없어요. Codex나 Claude 작업에서 보내 주세요');
@@ -424,16 +436,78 @@ function send(t, text, { show = null, internal = false, images = [] } = {}) {
   if (images.length && t.runtime === 'antigravity') throw new Error('Antigravity 대화에는 아직 사진을 보낼 수 없어요. Codex나 Claude 작업에서 보내 주세요');
   const intent = t.thread_id && !internal && !images.length ? handoffIntent(text) : null;
   if (intent) return { intent: 'handoff', ...intent };
+  // AI가 일하는 중이거나 아직 못 보낸 말이 남아 있으면 줄 뒤에 세운다(보낸 순서를 지킨다)
+  if (running.has(t.id)) return enqueue(live.get(t.id) || t, text, images);
+  if (!internal && t.queue?.length) { enqueue(t, text, images); const q = readTask(t.id); flushQueue(q); return { ok: true }; }
   const imgs = saveImages(t, images);
   if (imgs.length && !String(text).trim()) text = imgs.length > 1 ? '붙여 넣은 사진들을 보고 무엇인지 설명해 줘.' : '붙여 넣은 사진을 보고 무엇인지 설명해 줘.';
   const r = maskSecrets(text);
   pushMsg(t, { role: 'me', text: show || r.text, who: conf.me, ...(show ? { sys: true } : {}), ...(imgs.length ? { images: imgs.map((x) => x.name) } : {}) });
   if (r.count) pushMsg(t, { role: 'warn', text: `키 같은 글자 ${r.count}곳을 가렸어요. 대화·저장소에 남기지 않았어요. 각자 금고(맥 키체인·윈도우 자격 증명 관리자)에 저장해 주세요.` });
+  startTurn(t, r.text, imgs);
+  return { ok: true };
+}
+function startTurn(t, text, imgs = []) {
   t.status = 'working'; writeTask(t); emit({ type: 'status', task: t.id, status: 'working' });
   live.set(t.id, t);
-  const proc = t.runtime === 'claude' ? runClaudeTurn(t, r.text, imgs) : t.runtime === 'aside' ? runAsideTurn(t, r.text) : t.runtime === 'antigravity' ? runAgyTurn(t, r.text) : runCodexTurn(t, r.text, imgs);
+  const proc = t.runtime === 'claude' ? runClaudeTurn(t, text, imgs) : t.runtime === 'aside' ? runAsideTurn(t, text) : t.runtime === 'antigravity' ? runAgyTurn(t, text) : runCodexTurn(t, text, imgs);
   running.set(t.id, proc); if (proc.pid && running.has(t.id)) noteRun(t.id, proc.pid);
-  return { ok: true };
+}
+
+// ── 다음에 할 말(대기줄) ──
+// AI가 일하는 동안 보낸 말은 t.queue에 쌓고, 턴이 끝나면 한 번에 이어서 보낸다.
+// 도는 턴이 태스크를 통째로 다시 쓰므로, 도는 중에는 반드시 그 턴이 든 객체(live)를 고친다.
+const QUEUE_MAX = 10;
+const emitQueue = (t) => emit({ type: 'queue', task: t.id, queue: t.queue || [], held: !!t.queueHeld });
+const imgFile = (t, name) => ({ name, mime: Object.keys(IMG_EXT).find((k) => IMG_EXT[k] === path.extname(name)) || 'image/png', file: path.join(UPLOADS, t.id, name) });
+function enqueue(t, text, images) {
+  if (afterTurn.has(t.id)) throw new Error('정리 카드를 쓰는 중이에요. 곧 열리는 새 대화에서 보내 주세요');
+  if (!String(text).trim() && !images.length) throw new Error('보낼 말을 적어 주세요');
+  if ((t.queue || []).length >= QUEUE_MAX) throw new Error(`다음에 할 말은 ${QUEUE_MAX}개까지 쌓을 수 있어요. 하나를 지우거나 일이 끝난 뒤 보내 주세요`);
+  const imgs = saveImages(t, images);
+  const r = maskSecrets(text);
+  t.queue = [...(t.queue || []), { id: crypto.randomBytes(4).toString('hex'), text: r.text, ...(imgs.length ? { images: imgs.map((x) => x.name) } : {}), at: new Date().toISOString() }];
+  if (running.has(t.id)) t.queueHeld = false;
+  writeTask(t);
+  if (r.count) pushMsg(t, { role: 'warn', text: `키 같은 글자 ${r.count}곳을 가렸어요. 대화·저장소에 남기지 않았어요. 각자 금고(맥 키체인·윈도우 자격 증명 관리자)에 저장해 주세요.` });
+  emitQueue(t);
+  return { ok: true, queued: true };
+}
+function unqueue(t, qid) {
+  const x = (t.queue || []).find((i) => i.id === qid); if (!x) return;
+  t.queue = t.queue.filter((i) => i.id !== qid); if (!t.queue.length) t.queueHeld = false;
+  writeTask(t); emitQueue(t);
+  for (const n of x.images || []) fs.rmSync(path.join(UPLOADS, t.id, n), { force: true });
+}
+// cut: 하던 일을 끊고 전하는 경우
+function flushQueue(t, { cut = false } = {}) {
+  const list = t.queue || []; if (!list.length) return;
+  try {
+    if (updating) throw new Error('허브를 업데이트하는 중이에요. 다시 켜진 뒤에 보내 주세요');
+    if (t.runtime === 'codex' && !t.codexPersonal && !hubCodexReady()) throw Object.assign(new Error(CODEX_LOGIN_MSG), { code: 'CODEX_LOGIN' });
+  } catch (e) { t.queueHeld = true; pushMsg(t, { role: 'warn', ...(e.code === 'CODEX_LOGIN' ? { kind: 'login' } : {}), text: e.message }); emitQueue(t); return; }
+  // 끊었는데 AI가 아직 아무 반응도 남기지 않았으면 앞 지시가 대화 기록에 없을 수 있다 → 앞 지시를 다시 넣는다
+  const lost = [];
+  if (cut) for (let i = t.messages.length - 1; i >= 0; i--) { const m = t.messages[i]; if (m.role === 'me') lost.unshift(m); else if (!(m.role === 'warn' && /^키 같은/.test(m.text))) break; }
+  if (lost.length && !t.messages.some((m) => m.role === 'ai' || m.role === 'log')) t.thread_id = null; // 첫 턴이면 새로 시작
+  t.queue = []; t.queueHeld = false; writeTask(t); emitQueue(t);
+  for (const x of list) pushMsg(t, { role: 'me', text: x.text || '(사진)', who: conf.me, ...(x.images ? { images: x.images } : {}) });
+  const names = [...lost, ...list].flatMap((x) => x.images || []);
+  const imgs = names.map((n) => imgFile(t, n)).filter((x) => fs.existsSync(x.file));
+  const say = list.map((x) => x.text.trim() || '붙여 넣은 사진을 같이 봐 줘.');
+  const body = say.length > 1 ? `일하는 동안 이어서 보낸 말 ${say.length}개야. 보낸 순서대로 모두 반영해 줘.\n\n${say.map((x, i) => `${i + 1}. ${x}`).join('\n\n')}` : say[0];
+  const head = cut ? `${lost.length ? `먼저 부탁한 일:\n${lost.map((m) => m.text).join('\n\n')}\n\n` : ''}하던 일을 잠깐 멈추고 전하는 말이야. 이 말을 먼저 반영하고, 하던 일에 남은 것이 있으면 이어서 마무리해 줘.\n\n` : '';
+  startTurn(t, head + body, imgs);
+}
+// 지금 바로 전하기: 도는 중이면 그 턴을 끊고(끝나면 finish가 이어서 보냄), 멈춰 있으면 바로 보낸다
+function queueNow(id) {
+  const r = running.get(id); const t = live.get(id) || readTask(id);
+  if (!t.queue?.length) return { ok: true, empty: true };
+  if (!r) { flushQueue(t); return { ok: true }; }
+  if (t.runtime === 'aside') throw new Error('Aside는 하던 일을 끊을 수 없어요. 지금 일이 끝나면 이어서 보내요');
+  if (afterTurn.has(id)) throw new Error('정리 카드를 쓰는 중이에요. 끝난 뒤 보내 주세요');
+  if (r.now || r.stopped) return { ok: true };
+  r.now = true; killTree(r); return { ok: true };
 }
 import { redact as maskSecrets } from '../tools/lib.mjs';
 
@@ -484,6 +558,7 @@ function startContinue(t, { followUp = '' } = {}) {
   if (running.has(t.id)) throw new Error('AI가 답하는 중이에요. 끝난 뒤 눌러 주세요');
   if (!t.thread_id) throw new Error('아직 대화가 없어요');
   if (t.continuedTo) return { ok: true, task: t.continuedTo, existed: true };
+  if (t.queue?.length) throw new Error('아직 안 보낸 말이 있어요. 먼저 보내거나 지운 뒤 눌러 주세요');
   const start = t.messages.length;
   afterTurn.set(t.id, (code) => {
     const old = readTask(t.id);
@@ -994,6 +1069,8 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/img\/([\w.-]+)$/))) return serveFile(res, path.join(UPLOADS, m[1], m[2]));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/files$/))) return json(res, 200, taskFiles(readTask(m[1])));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/stop$/)) && req.method === 'POST') { const r = running.get(m[1]); if (!r) return json(res, 200, { ok: true, idle: true }); r.stopped = true; killTree(r); return json(res, 200, { ok: true }); }
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/queue-now$/)) && req.method === 'POST') return json(res, 200, queueNow(m[1]));
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/queue-del$/)) && req.method === 'POST') { const b = await body(req); unqueue(live.get(m[1]) || readTask(m[1]), String(b.id || '')); return json(res, 200, { ok: true }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/rename$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); t.title = String(b.title || '').trim().slice(0, 60) || t.title; writeTask(t); syncLive(t, ['title']); return json(res, 200, { ok: true }); }
     // 지우기 두 가지: 목록에서만(결과물 남김) / 데이터까지(허브가 만든 작업 폴더·붙인 사진·허브 쪽 AI 대화 기록까지). 내가 고른 실제 폴더는 어느 쪽이든 건드리지 않는다.
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/delete$/)) && req.method === 'POST') { const b = await body(req).catch(() => ({})); if (running.has(m[1])) return json(res, 409, { ok: false, msg: 'AI가 일하는 중이에요. 멈춘 뒤 지워 주세요' }); removeTask(m[1], !!b.data); return json(res, 200, { ok: true }); }
@@ -1114,7 +1191,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: r.ok, out: r.out });
     }
     // 규칙·팀 기억
-    if (p === '/api/rules') { const team = url.searchParams.get('team'); const f = path.join(REPO, 'AGENTS.md'); return json(res, 200, { file: path.relative(REPO, f), text: fs.readFileSync(f, 'utf8'), personal: learn.personalRules(hubHome()) }); }
+    if (p === '/api/rules') { const team = url.searchParams.get('team'); const f = path.join(REPO, 'AGENTS.md'); return json(res, 200, { file: path.relative(REPO, f), text: fs.readFileSync(f, 'utf8'), personal: learn.personalRules(hubHome()), skills: mySkills().map(({ dir, at, ...s }) => s) }); }
     // 자동 점검
     if (p === '/api/learn/consent' && req.method === 'POST') { const b = await body(req); conf.learnConsent = !!b.on; saveConf(); return json(res, 200, { ok: true, on: conf.learnConsent }); }
     if (p === '/api/learn/pending') return json(res, 200, learn.pending(hubHome()));

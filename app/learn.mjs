@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { codexCommand, codexHome, codexEnv, redact, modelArgs, PLATFORM, claudeCommand, cliSpawnArgs, myRulesFile } from '../tools/lib.mjs';
+import { codexCommand, codexHome, codexEnv, redact, modelArgs, PLATFORM, claudeCommand, cliSpawnArgs, myRulesFile, mySkills, mySkillsDir } from '../tools/lib.mjs';
 
 const P = (hub) => path.join(hub, 'learn');
 const pendFile = (hub) => path.join(P(hub), 'pending.json');
@@ -100,10 +100,12 @@ export async function scan({ hub, repo, days = 7, me = '' }) {
     '이 중 앞으로도 반복해서 지켜야 할 것만 골라 규칙·스킬 후보로 만든다. 한 번만 필요한 지시, 그 작업에만 해당하는 내용은 버린다.',
     '이미 허브 규칙·내 규칙·스킬에 있는 내용이면 새로 만들지 말고 버린다. 규칙 문장은 이 사람이 한 말 그대로의 뜻을 살려 한두 줄로 쓴다.',
     '',
-    '출력: JSON 배열만. 최대 10개. 다른 말 금지. 각 항목:',
-    '{"title":"짧은 이름","kind":"rule|skill","text":"규칙 문장 한두 줄 또는 스킬이 할 일 설명","evidence":["근거 원문 인용 80자 이내, 최대 2개"],"suggest":"personal","why":"왜 이렇게 제안하는지 한 줄"}',
+    '규칙과 스킬을 나눈다. rule = 어떤 일을 하든 늘 지킬 짧은 약속(말투, 금지, 기준). skill = 특정한 일을 할 때만 쓰는 여러 단계 작업 순서. 한 말에 둘이 섞여 있으면 두 항목으로 쪼갠다.',
     '',
-    '## 허브 규칙', rules, '', '## 허브 스킬', skillList, '', '## 내 규칙', personalRules(hub) || '(없음)', '',
+    '출력: JSON 배열만. 최대 10개. 다른 말 금지. 각 항목:',
+    '{"title":"짧은 이름","kind":"rule|skill","text":"규칙 문장 한두 줄 또는 이 스킬을 언제 부르는지 한 줄","name":"스킬일 때만: 영문 소문자-이름","steps":["스킬일 때만: 일하는 순서를 한 단계씩, 이 사람이 말한 것만"],"evidence":["근거 원문 인용 80자 이내, 최대 2개"],"suggest":"personal","why":"왜 이렇게 제안하는지 한 줄"}',
+    '',
+    '## 허브 규칙', rules, '', '## 허브 스킬', skillList, '', '## 내 스킬', mySkills().map((s) => `- ${s.title}: ${s.desc}`).join('\n') || '(없음)', '', '## 내 규칙', personalRules(hub) || '(없음)', '',
     '## 최근 교정·지시 문장', ...uniq.map((s) => `- ${s.replace(/\n/g, ' ')}`),
   ].join('\n');
   const text = await askAny(prompt, hub);
@@ -124,21 +126,30 @@ function appendUnder(file, heading, line) {
   fs.writeFileSync(file, s);
 }
 
-// choice: personal(내 전용) | team(팀 공용) | update(기존 것 보완) | discard(버리기)
+// 스킬 파일로 저장. 이름이 겹치면 덮어쓰지 않고 뒤에 번호를 붙인다.
+function saveSkill(repo, it, src) {
+  let base = String(it.name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || `my-skill-${it.id}`;
+  let used = []; try { used = JSON.parse(fs.readFileSync(path.join(repo, 'skills', 'manifest.json'), 'utf8')).skills.map((s) => s.name); } catch {}
+  try { used.push(...fs.readdirSync(path.join(path.dirname(mySkillsDir()), 'staff'))); } catch {}
+  used.push(...mySkills().map((s) => s.skill));
+  let name = base; for (let i = 2; used.includes(name); i++) name = `${base}-${i}`;
+  const one = (s) => JSON.stringify(String(s || '').replace(/\s+/g, ' ').trim());
+  const steps = (Array.isArray(it.steps) ? it.steps : []).map((x) => String(x).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const d = path.join(mySkillsDir(), name); fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'SKILL.md'), `---\nname: ${name}\ntitle: ${one(it.title)}\ndescription: ${one(it.text)}\n---\n\n# ${it.title}\n\n${it.text}\n${steps.length ? `\n## 일하는 순서\n\n${steps.map((x, i) => `${i + 1}. ${x.replace(/^\d+[.)]\s*/, '')}`).join('\n')}\n` : ''}\n${src}\n`);
+}
+
+// choice: rule(내 규칙으로) | skill(내 스킬로) | personal(후보가 제안한 종류대로) | discard(버리기)
 export function decide({ hub, repo, id, choice, team, me }) {
   const list = pending(hub);
   const it = list.find((x) => x.id === id);
   if (!it) return { ok: false, msg: '후보를 찾지 못했어요' };
   const src = `(${today()}, 근거: ${(it.evidence || [])[0] || '대화 기록'})`;
-  if (choice === 'team' || choice === 'update') choice = 'personal'; // 학생 허브는 내 PC에만 쌓는다
+  if (['personal', 'team', 'update'].includes(choice)) choice = it.kind === 'skill' ? 'skill' : 'rule'; // 학생 허브는 내 PC에만 쌓는다
   const repoPaths = [];
-  const slug = String(it.title).replace(/[^\w가-힣-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'skill';
-  if (choice === 'personal') {
-    if (it.kind === 'skill') {
-      const d = path.join(hub, 'personal-skills', slug); fs.mkdirSync(d, { recursive: true });
-      fs.writeFileSync(path.join(d, 'SKILL.md'), `---\nname: ${slug}\ndescription: ${it.text.replace(/\n/g, ' ')}\n---\n\n# ${it.title}\n\n${it.text}\n\n${src}\n`);
-    } else appendUnder(personalFile(hub), '## 내 규칙', `- ${it.text} ${src}`);
-  } else if (choice !== 'discard') return { ok: false, msg: '선택이 올바르지 않아요' };
+  if (choice === 'skill') saveSkill(repo, it, src);
+  else if (choice === 'rule') appendUnder(personalFile(hub), '## 내 규칙', `- ${String(it.text).replace(/\s*\n\s*/g, ' ')} ${src}`);
+  else if (choice !== 'discard') return { ok: false, msg: '선택이 올바르지 않아요' };
   savePending(hub, list.filter((x) => x.id !== id));
   fs.appendFileSync(logFile(hub), JSON.stringify({ ...it, choice, by: me, at: new Date().toISOString() }) + '\n');
   return { ok: true, title: it.title, choice, repoPaths };

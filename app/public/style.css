@@ -232,7 +232,7 @@ details.card>summary{cursor:pointer;list-style-position:inside}
 .teamhead{font-size:13px;font-weight:600;color:var(--ink2);margin:20px 0 8px}
 .skrow{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line2);cursor:pointer}.skrow:first-of-type{border-top:0}
 .skrow input{margin-top:4px;width:16px;height:16px;accent-color:var(--ink)}.skrow b{font-weight:500;display:block}.skrow small{color:var(--ink3);font-size:12px}.skrow.bad{opacity:.6}
-ol.rules{margin:0 0 0 20px}ol.rules li{margin:4px 0}
+ol.rules,ul.rules{margin:0 0 0 20px}.rules li{margin:4px 0}
 .crumb{color:var(--ink3)}
 @media (max-width:860px){.resizer{display:none}.body.wide .side{width:100%}.sb{font-size:12px}}
 
@@ -397,3 +397,14 @@ details.more{margin-top:6px}details.more>summary{min-height:24px;padding:2px 0;f
 button.ver{font-size:inherit;color:inherit;padding:0 4px;border-radius:4px;text-decoration:underline dotted;text-underline-offset:3px}
 button.ver:hover{color:var(--ink)}
 button.ver:disabled{cursor:default;text-decoration:none}
+
+/* 다음에 할 말(AI가 일하는 동안 보낸 말) */
+.queue{border:1px solid var(--line);border-radius:var(--r-card);padding:8px 8px 8px 14px;margin-bottom:8px;display:flex;flex-direction:column;gap:2px;max-height:168px;overflow-y:auto}
+.qh{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink3);flex-wrap:wrap}
+.qh b{color:var(--ink);font-weight:600}
+.qh .sp{flex:1}
+.qi{display:flex;align-items:center;gap:8px;font-size:13px}
+.qt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qi button{width:26px;height:26px;flex:none;border-radius:6px;color:var(--ink3);font-size:16px;line-height:26px}
+.qi button:hover{background:var(--raised);color:var(--ink)}
+.qi button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
