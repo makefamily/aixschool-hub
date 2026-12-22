@@ -5,5 +5,7 @@
 const code = new URLSearchParams(location.hash.slice(1)).get('k'); history.replaceState(null, '', '/pair');
 const say = (h, p) => { document.getElementById('h').textContent = h; document.getElementById('p').textContent = p; };
 if (code) { say('연결하는 중이에요', '잠깐만 기다려 주세요.');
-  fetch('/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) }).then(async (r) => { const j = await r.json().catch(() => ({})); if (r.ok) location.replace('/'); else say('연결하지 못했어요', j.msg || 'PC에서 QR을 새로 띄워 주세요.'); }).catch(() => say('연결하지 못했어요', '인터넷을 확인하고 다시 찍어 주세요.')); }
+  // 5xx는 PC까지 못 간 것이라 잠깐 뒤 다시 보낸다(QR은 아직 안 쓰인 상태)
+  const send = (left) => fetch('/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) }).then(async (r) => { const j = await r.json().catch(() => ({})); if (r.ok) location.replace('/'); else if (r.status >= 500 && left) setTimeout(() => send(left - 1), 1500); else say('연결하지 못했어요', j.msg || 'PC에서 QR을 새로 띄워 주세요.'); }).catch(() => say('연결하지 못했어요', '인터넷을 확인하고 다시 찍어 주세요.'));
+  send(5); }
 </script></body></html>

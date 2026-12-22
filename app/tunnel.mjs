@@ -19,6 +19,32 @@ const sleep = (n) => new Promise((r) => setTimeout(r, n));
 // 이 PC 몫의 주소와 이용권: { host, token }. 이용권은 이 주소 하나만 열 수 있다
 export function ticket() { try { const j = JSON.parse(fs.readFileSync(path.join(dir(), 'tunnel.json'), 'utf8')); return /^[a-z0-9.-]+$/.test(j.host || '') && j.token ? j : null; } catch { return null; } }
 
+// 주소 나눠 주는 곳(aixschool-phone). 빈 값이면 주소를 이미 받은 PC에서만 폰 연결이 보인다
+export const ISSUER = process.env.AIHUB_PHONE_ISSUER ?? 'https://aixschool-phone.makefamily.workers.dev';
+// 처음 켤 때 이 PC 몫의 주소를 받아 둔다. 같은 PC 표로 다시 물으면 같은 주소가 온다. 이름·계정은 보내지 않는다
+async function getTicket() {
+  const had = ticket(); if (had) return had;
+  if (!ISSUER) throw new Error('이 PC의 폰 주소가 아직 없어요');
+  fs.mkdirSync(dir(), { recursive: true }); const f = path.join(dir(), 'pc-id'); let pc = '';
+  try { pc = fs.readFileSync(f, 'utf8').trim(); } catch {}
+  if (!/^[0-9a-f]{64}$/.test(pc)) { pc = crypto.randomBytes(32).toString('hex'); fs.writeFileSync(f, pc, { mode: 0o600 }); }
+  const r = await fetch(`${ISSUER}/ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pc }), signal: AbortSignal.timeout(20_000) });
+  const j = await r.json().catch(() => ({})); if (!r.ok || !j.host || !j.token) throw new Error(j.msg || '폰 주소를 받지 못했어요');
+  fs.writeFileSync(path.join(dir(), 'tunnel.json'), JSON.stringify({ host: j.host, token: j.token }), { mode: 0o600 });
+  const t = ticket(); if (!t) throw new Error('폰 주소를 저장하지 못했어요'); return t;
+}
+
+// 허브가 강제로 꺼지면 연결 프로그램만 남는다. 다음에 켤 때 그 번호가 아직 cloudflared일 때만 끈다
+const pidFile = () => path.join(dir(), 'cloudflared.pid');
+function clearLeftover() {
+  let pid = 0; try { pid = Number(fs.readFileSync(pidFile(), 'utf8')); } catch { return; }
+  if (Number.isInteger(pid) && pid > 1) {
+    const q = process.platform === 'win32' ? spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10_000 }) : spawnSync('ps', ['-p', String(pid), '-o', 'comm='], { timeout: 10_000 });
+    if (/cloudflared-[0-9a-f]/.test(String(q.stdout || ''))) { try { process.kill(pid); console.log('[폰 연결] 지난번에 남은 연결 프로그램을 정리함'); } catch {} }
+  }
+  try { fs.unlinkSync(pidFile()); } catch {}
+}
+
 export function createTunnel({ port, bootId, onChange }) {
   let want = false, child = null, gen = 0;
   const st = { state: 'off', host: '', msg: '' };
@@ -42,11 +68,12 @@ export function createTunnel({ port, bootId, onChange }) {
     }
     fs.renameSync(part, f); return f;
   }
-  // 바깥 주소로 한 바퀴 돌아 이 허브가 답하는지 본다. 첫 연결 때는 인증서를 받느라 몇 초 걸린다
+  // 바깥 주소로 한 바퀴 돌아 이 허브가 답하는지 본다. 막 붙은 뒤 몇 초는 열 번에 한 번쯤 502가 나서(측정), 여섯 번 이어서 닿아야 됐다고 본다
   async function reach(host, my, sec) {
+    let good = 0;
     for (const end = Date.now() + sec * 1000; Date.now() < end && my === gen;) {
-      try { const r = await fetch(`https://${host}/pair/ping`, { signal: AbortSignal.timeout(15_000) }); if (r.ok && (await r.text()) === bootId) return true; } catch {}
-      await sleep(1500);
+      try { const r = await fetch(`https://${host}/pair/ping`, { signal: AbortSignal.timeout(15_000) }); if (r.ok && (await r.text()) === bootId) { if (++good >= 6) return true; await sleep(700); continue; } } catch {}
+      good = 0; await sleep(1500);
     }
     return false;
   }
@@ -56,9 +83,10 @@ export function createTunnel({ port, bootId, onChange }) {
     while (want && my === gen) {
       try {
         const bin = await binary(); if (my !== gen) return;
-        const t = ticket(); if (!t) throw new Error('이 PC의 폰 주소가 아직 없어요');
+        const t = await getTicket(); if (my !== gen) return;
         set({ state: 'starting', msg: '', host: t.host });
         const c = (child = spawn(bin, ['tunnel', '--no-autoupdate', '--loglevel', 'error', '--url', `http://127.0.0.1:${port}`, 'run'], { env: { ...process.env, TUNNEL_TOKEN: t.token }, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }));
+        if (c.pid) { try { fs.writeFileSync(pidFile(), String(c.pid)); } catch {} }
         let log = ''; c.stderr.setEncoding('utf8'); c.stderr.on('data', (d) => { log = (log + d).slice(-2000); });
         const gone = new Promise((r) => { c.on('error', r); c.on('close', r); });
         const up = await Promise.race([reach(t.host, my, 60), gone.then(() => null)]);
@@ -78,7 +106,7 @@ export function createTunnel({ port, bootId, onChange }) {
   process.on('exit', stop);
   return {
     get: () => ({ ...st }),
-    start() { if (!ticket() || want) return; want = true; loop(++gen); },
+    start() { if (want) return; want = true; clearLeftover(); loop(++gen); },
     stop() { want = false; gen++; stop(); set({ state: 'off', msg: '' }); },
   };
 }

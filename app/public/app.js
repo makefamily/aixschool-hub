@@ -495,7 +495,7 @@ function phonePage() {
   return head + `<div class="card phcard"><div class="phrow"><p role="status"><b>${esc(tx)}</b></p><button class="btn ${p.on ? '' : 'pri'}" data-act="${p.on ? 'phoff' : 'phon'}">${p.on ? '끄기' : '켜기'}</button></div>
    ${on ? (qr ? `<div class="qr">${S.qr.svg}</div><p class="crumb">폰 카메라로 찍으면 열려요. 5분 동안 한 번만 쓸 수 있으니 다른 사람에게 보내지 마세요.</p>` : `<button class="btn pri" data-act="phqr" style="align-self:flex-start">폰 추가하기</button>`) : ''}</div>
    ${p.devices.length ? `<h3 style="margin-top:20px">연결된 폰</h3><div class="card phcard">${p.devices.map((d) => `<div class="phrow"><p><b>${esc(d.name)}</b><br><span class="crumb">마지막으로 쓴 때 ${ago(d.seen)}</span></p><button class="btn sm" data-act="phdrop" data-id="${esc(d.id)}">연결 끊기</button></div>`).join('')}</div>` : ''}
-   <p class="crumb" style="margin-top:12px">허브가 켜져 있고 PC가 잠들지 않았을 때 열려요. 폰을 잃어버리면 바로 '연결 끊기'를 누르세요.</p>`;
+   <p class="crumb" style="margin-top:12px">허브가 켜져 있고 PC가 잠들지 않았을 때 열려요. 폰을 잃어버리면 바로 '연결 끊기'를 누르세요. 주고받는 내용은 인터넷 연결 회사(클라우드플레어)를 거쳐요.</p>`;
 }
 
 // ── 설정 ──

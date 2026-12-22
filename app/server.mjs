@@ -13,7 +13,7 @@ import * as learn from './learn.mjs';
 import * as sess from './sessions.mjs';
 import * as upd from '../tools/update.mjs';
 import * as stt from './stt.mjs';
-import { createTunnel, ticket } from './tunnel.mjs';
+import { createTunnel, ticket, ISSUER } from './tunnel.mjs';
 import { createRequire } from 'node:module';
 
 // 허브를 다른 AI 창(Orca·Claude Code 터미널)에서 켰을 때 따라온 그 창의 표시를 지운다.
@@ -1010,7 +1010,7 @@ function serveFile(res, file) {
 const PHONE = path.join(hubHome(), 'phone.json');
 const PHONE_COOKIE = '__Host-aihub_phone';
 const RPORT = PORT + 1; // 바깥에서 온 요청만 받는 입구. 여기로 들어온 것은 무조건 원격으로 본다
-const phoneReady = () => !!ticket(); // 이 PC 몫의 폰 주소가 있을 때만 폰 연결 칸이 보인다
+const phoneReady = () => !!(ISSUER || ticket()); // 주소를 받을 수 있거나 이미 받은 PC에서만 폰 연결 칸이 보인다
 const BOOT = crypto.randomBytes(16).toString('hex'), FILE_SECRET = crypto.randomBytes(32);
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -1394,8 +1394,9 @@ server.on('error', (e) => {
   process.exit(1);
 });
 // 폰 연결을 켠 PC에서만 폰 입구를 연다
-function phoneOpen() { if (phoneServer.listening) return tunnel.start(); phoneServer.listen(RPORT, '127.0.0.1', () => { if (phone.on) tunnel.start(); }); }
-phoneServer.on('error', (e) => console.error(`[폰 연결] ${RPORT}번 입구를 열지 못함(${e.code})`));
+let phoneTries = 0;
+function phoneOpen() { if (phoneServer.listening) return tunnel.start(); phoneServer.listen(RPORT, '127.0.0.1', () => { phoneTries = 0; if (phone.on) tunnel.start(); }); }
+phoneServer.on('error', (e) => e.code === 'EADDRINUSE' && phoneTries++ < 40 ? setTimeout(phoneOpen, 500) : console.error(`[폰 연결] ${RPORT}번 입구를 열지 못함(${e.code})`));
 server.listen(PORT, '127.0.0.1', () => {
   if (phone.on && phoneReady()) phoneOpen();
   console.log(`[AI 학교 허브] v${upd.currentVersion()} 실행 · http://127.0.0.1:${PORT} · 허브 폴더 ${hubHome()} · pid ${process.pid}`);
