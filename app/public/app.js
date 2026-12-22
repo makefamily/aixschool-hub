@@ -28,6 +28,24 @@ function attStrip(k) {
   return `<div class="atts">${L.map((x, i) => `<div class="att"><img src="${x.data}" alt="붙인 사진 ${i + 1}"><button type="button" data-act="attdel" data-k="${esc(k)}" data-i="${i}" aria-label="사진 빼기">×</button></div>`).join('')}</div>`;
 }
 const attBtn = (k) => `<button type="button" class="btn attbtn" data-act="attpick" aria-label="사진 붙이기" title="사진 붙이기 · 캡처를 Ctrl+V(맥은 Cmd+V)로 붙여 넣어도 돼요">${ic('image', 's')}사진</button><input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif" multiple data-attin="${esc(k)}" hidden tabindex="-1">`;
+// ── 말로 적기 ── 이 PC의 받아쓰기를 켠다(맥 받아쓰기 / 윈도우 Win+H). 글자는 커서가 있는 칸에 들어오고, 보내기는 사람이 누른다.
+let micOn = null; // 받아쓰는 중인 입력칸
+const micBtn = () => `<button type="button" class="btn micbtn" data-act="mic" aria-label="말로 적기" title="말로 적기 · 누르고 말하면 글자로 적혀요. 확인하고 보내세요">${ic('mic', 's')}말하기</button>`;
+const micMark = () => { for (const b of document.querySelectorAll('.micbtn')) { const on = !!micOn && b.form?.elements.text === micOn; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); b.lastChild.textContent = on ? '그만 말하기' : '말하기'; } };
+async function mic(btn) {
+  const ta = btn.form?.elements.text; if (!ta) return;
+  const stop = micOn === ta; ta.focus();
+  if (!stop) { const n = ta.value.length; ta.setSelectionRange(n, n); }
+  let ok = false; try { ok = await window.__TAURI__?.core?.invoke?.('dictate', { on: !stop }); } catch {}
+  if (!ok) { micOn = null; micMark(); return toast(S.st?.platform === 'windows' ? '입력칸을 누르고 윈도우 키와 H를 같이 누르면 말로 적을 수 있어요' : '메뉴 막대의 편집 › 받아쓰기 시작을 누르면 말로 적을 수 있어요'); }
+  // 윈도우 음성 입력 창은 켜기·끄기가 같은 키이고 창에서 직접 닫을 수도 있어, 켜짐 표시를 따로 두지 않는다
+  micOn = stop || S.st?.platform === 'windows' ? null : ta; micMark();
+}
+// 버튼을 눌러도 입력칸의 커서를 뺏지 않는다(초점이 풀리면 받아쓰기가 끊긴다)
+document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.micbtn')) e.preventDefault(); });
+// 맥 받아쓰기는 Esc·Enter로도 끝난다
+document.addEventListener('keydown', (e) => { if (micOn && (e.key === 'Escape' || e.key === 'Enter')) { micOn = null; micMark(); } }, true);
+document.addEventListener('focusout', (e) => { if (e.target === micOn) setTimeout(() => { if (micOn && document.activeElement !== micOn) { micOn = null; micMark(); } }, 200); });
 const readUrl = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
 // 큰 캡처는 줄인다(AI가 받는 한 장 크기 제한 5MB). 글씨가 읽히게 긴 쪽 2000px까지만 줄이고, 그래도 크면 JPG로.
 async function prepImage(file) {
@@ -61,6 +79,21 @@ async function addImages(k, files) {
 }
 const fileUrl = (name) => `/files/${S.taskId}/${String(name).split('/').map(encodeURIComponent).join('/')}`;
 
+// 대화 속 파일 링크 → 작업 폴더 안 파일 이름. 하위 폴더(cards/01.png)도 그대로 살린다.
+// AI는 상대 경로·전체 경로(C:\…, /Users/…)·파일:줄번호를 섞어 쓴다. 폴더 밖이거나 못 찾으면 같은 이름의 파일이 하나일 때만 그것을 연다.
+function fileName(raw, files = S.files, cwd = S.task?.cwd) {
+  const slash = (x) => String(x || '').normalize('NFC').replace(/\\/g, '/');
+  let p = slash(raw).replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([a-z]:\/)/i, '$1');
+  const list = files.map((f) => f.name); const has = (n) => list.find((x) => slash(x) === n);
+  const root = slash(cwd).replace(/\/$/, '') + '/';
+  if (root.length > 1 && p.toLowerCase().startsWith(root.toLowerCase())) p = p.slice(root.length);
+  p = p.replace(/^(\.\/)+/, '');
+  const bare = p.replace(/(#.*|(:\d+)+)$/, '');
+  const hit = has(p) || has(bare); if (hit) return hit;
+  const same = list.filter((x) => slash(x).split('/').pop() === bare.split('/').pop());
+  if (same.length === 1) return same[0];
+  return /^(\/|[a-z]:\/)/i.test(bare) || bare.split('/').includes('..') ? bare.split('/').pop() : bare;
+}
 // ── 마크다운 그리기: AI 답·.md 결과물의 기호(**, #, -, 표)를 보기 좋게. 먼저 전부 이스케이프한 뒤 바꾼다(안전).
 function inline(s) {
   return s
@@ -69,7 +102,7 @@ function inline(s) {
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
     .replace(/\[([^\]]+)\]\((?:&lt;)?([^)\s]*?)(?:&gt;)?\)/g, (_, label, href) => {
       if (/^https?:/i.test(href)) return `<a href="#" data-act="openurl" data-url="${href}">${label}</a>`;
-      const name = decodeURIComponent(href.replace(/^\.\//, '').split(/[\\/]/).pop() || label);
+      let name = href || label; try { name = decodeURIComponent(name); } catch {}
       return `<button class="chip" data-act="preview" data-name="${esc(name)}">${ic('file', 's')}${label}</button>`;
     });
 }
@@ -185,7 +218,7 @@ function newTaskForm(where) {
    <div class="field"><input name="title" placeholder="작업 이름 (예: 4주차 수업 정리 덱)" value="${esc(pf?.title || '')}" required></div>
    ${attStrip('new-' + where)}<div class="field area"><textarea name="text" rows="4" placeholder="총괄 비서에게 평소 말하듯 적어 주세요. 예) 이 메모로 블로그 글이랑 스레드 2편, 카드뉴스 5장 만들어줘 · 모르는 화면은 캡처해서 붙여 넣어도 돼요">${esc(pf?.text || '')}</textarea></div>
    ${dirPicker(where)}
-   <div class="ctl"><div class="field" style="min-height:32px"><select name="runtime" aria-label="맡길 AI" data-rtsel>${opt('codex')}${opt('claude')}${opt('antigravity')}</select></div><div class="field" style="min-height:32px"><select name="model" aria-label="모델" aria-describedby="mhelp-${where}">${modelOpts(ai.def || 'codex')}</select></div>${attBtn('new-' + where)}<span class="sp"></span><button class="go" ${ai.none ? 'disabled' : ''}>맡기기</button></div>
+   <div class="ctl"><div class="field" style="min-height:32px"><select name="runtime" aria-label="맡길 AI" data-rtsel>${opt('codex')}${opt('claude')}${opt('antigravity')}</select></div><div class="field" style="min-height:32px"><select name="model" aria-label="모델" aria-describedby="mhelp-${where}">${modelOpts(ai.def || 'codex')}</select></div>${attBtn('new-' + where)}${micBtn()}<span class="sp"></span><button class="go" ${ai.none ? 'disabled' : ''}>맡기기</button></div>
    <p class="mhelp" id="mhelp-${where}">모델은 맨 위가 기본이에요. 깊이 생각할 일은 위쪽 모델을 골라 새 대화로 맡기세요.</p>
 </form>`;
 }
@@ -238,7 +271,7 @@ function splitHtml() {
     const busy = t.status === 'working';
     return `<div class="spl" data-id="${id}"><div class="th"><button class="btn mob-only" data-act="pane" data-p="list" aria-label="목록으로">${ic('back', 's')}</button><span class="dot ${busy ? 'work' : t.status === 'error' ? 'err' : 'idle'}"></span><h3 title="${esc(t.title)}">${esc(t.title)}</h3>${rtChip(t)}${ctxChip(t)}${busy ? '<span class="st work">AI가 일하는 중</span>' : ''}<span class="sp"></span><button class="btn" data-act="splone" data-id="${id}" title="이 대화만 크게 보기">${ic('eye', 's')}</button><button class="btn" data-act="splx" data-id="${id}" title="이 칸 닫기" aria-label="이 칸 닫기">×</button></div>
      <div class="chat" data-chat="${id}">${chatHtml(t) || '<p class="empty">아직 대화가 없어요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
-     <div class="comp">${queueHtml(t)}<form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요' : '이어서 할 말 · Enter로 보내기'}"></textarea><div class="ctl">${attBtn('p-' + id)}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
+     <div class="comp">${queueHtml(t)}<form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요' : '이어서 할 말 · Enter로 보내기'}"></textarea><div class="ctl">${attBtn('p-' + id)}${micBtn()}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
   };
   const slots = ids.map(pane);
   if (ids.length < 2) slots.push(`<div class="spl slot"><p class="empty">왼쪽 목록에서 작업을 누르면<br>이 칸에 들어와요.</p></div>`);
@@ -314,7 +347,7 @@ function taskMain() {
    <div class="chat" id="chat">${chatHtml(t) || '<p class="empty">아래에 맡길 일을 적어 주세요. 허브에 있는 AI 직원(스킬)을 AI가 알아서 불러 써요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
    ${markBar(t)}
    <div class="comp">${queueHtml(t)}<form class="box" data-form="send" data-id="${t.id}">${attStrip('send-' + t.id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요 · 지금 일이 끝나면 이어서 해요' : '이어서 할 말 · Enter로 보내기, Shift+Enter 줄바꿈 · 캡처는 붙여 넣기'}"></textarea>
-   <div class="ctl">${attBtn('send-' + t.id)}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
+   <div class="ctl">${attBtn('send-' + t.id)}${micBtn()}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
 }
 function sidePanel() {
   const t = S.task; let pane = '';
@@ -465,10 +498,10 @@ function mtab() { const b = (v, icon, n) => `<button class="${S.view === v ? 'on
 // 입력칸까지 가는 길에 있는 상자는 그대로 두고 그 앞뒤만 새것으로 바꾼다.
 function paint(html) {
   const root = $('#root'); const act = document.activeElement;
-  const ta = act?.matches?.('[data-form=send] textarea, [data-form=psend] textarea') ? act : $('[data-form=send] textarea'); const f = ta?.form;
+  const ta = act?.matches?.('[data-form=send] textarea, [data-form=psend] textarea') || (!S.prefill && act?.matches?.('[data-form=newtask] textarea')) ? act : $('[data-form=send] textarea'); const f = ta?.form;
   if (f && root.contains(f)) {
     const tpl = document.createElement('template'); tpl.innerHTML = html;
-    const next = tpl.content.querySelector(`[data-form=${f.dataset.form}][data-id="${f.dataset.id}"] textarea`);
+    const next = tpl.content.querySelector(`[data-form=${f.dataset.form}]${f.dataset.where ? `[data-where="${f.dataset.where}"]` : `[data-id="${f.dataset.id}"]`} textarea`);
     const chain = (el, top) => { const a = []; for (let x = el; x && x !== top; x = x.parentNode) a.unshift(x); return a; };
     const A = chain(ta, root), B = next ? chain(next, tpl.content) : [];
     if (next && A.length === B.length && A.every((x, i) => x.tagName === B[i].tagName)) {
@@ -503,16 +536,16 @@ function render() {
   const foc = document.activeElement; const focSel = foc?.dataset?.dirq ? `[data-dirq="${foc.dataset.dirq}"]` : foc?.form?.dataset?.form === 'newtask' ? `[data-form=newtask][data-where="${foc.form.dataset.where}"] [name="${foc.name}"]` : null;
   const body = S.view === 'today' ? `<div class="body">${todayView()}</div>` : S.view === 'work' ? workView() : S.view === 'staff' ? `<div class="body">${staffView()}</div>` : settingsView();
   paint(topbar() + body + `<div class="sb" id="sb">${sbHtml()}</div>` + mtab() + (!S.st.me ? meModal() : (!S.st.introSeen || S.introOpen) ? introModal() : ''));
-  if (!S.prefill) for (const [w, ti, tx, rt, mo] of forms) { const f = $(`[data-form=newtask][data-where="${w}"]`); if (f) { const E = f.elements; E.title.value = ti; E.text.value = tx; if (!E.runtime.querySelector(`option[value="${rt}"]`)?.disabled) E.runtime.value = rt; if (E.model) { E.model.innerHTML = modelOpts(E.runtime.value, mo); } } }
+  if (!S.prefill) for (const [w, ti, tx, rt, mo] of forms) { const f = $(`[data-form=newtask][data-where="${w}"]`); if (f) { const E = f.elements; E.title.value = ti; if (E.text.value !== tx) E.text.value = tx; if (!E.runtime.querySelector(`option[value="${rt}"]`)?.disabled) E.runtime.value = rt; if (E.model) { E.model.innerHTML = modelOpts(E.runtime.value, mo); } } }
   S.prefill = null;
-  if (focSel) { const el = $(focSel); if (el) { el.focus(); try { const n = el.value.length; el.setSelectionRange(n, n); } catch {} } }
+  if (focSel) { const el = $(focSel); if (el && el !== document.activeElement) { el.focus(); try { const n = el.value.length; el.setSelectionRange(n, n); } catch {} } }
   const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
   for (const el of document.querySelectorAll('[data-chat]')) if (pscroll[el.dataset.chat] !== false) el.scrollTop = el.scrollHeight;
   for (const [id, v, f] of pdrafts) { const el = $(`[data-form=psend][data-id="${id}"] textarea`); if (el) { if (v && el.value !== v) el.value = v; if (f && document.activeElement !== el) el.focus(); } }
   const ta = $('[data-form=send] textarea'); if (ta && draft && ta.form.dataset.id === draftId && ta.value !== draft) ta.value = draft;
   renderUpd();
   { const md = $('.modal'); if (md && !md.contains(document.activeElement)) md.querySelector('input,button')?.focus(); }
-  placeNative();
+  placeNative(); micMark();
 }
 const INTRO_SAY = '오늘 한 일 메모야. 이걸로 스레드 글 2개 써줘.\n\n(여기에 오늘 한 일을 적거나 붙여 넣기)';
 function introModal() {
@@ -547,6 +580,7 @@ document.addEventListener('click', async (e) => {
       else S.updLatest = 'fail';
       render();
     }
+    else if (a === 'mic') await mic(b);
     else if (a === 'updok') { S.updLatest = null; render(); }
     else if (a === 'updnotes') { S.updNotes = !S.updNotes; render(); }
     else if (a === 'settings') { S.view = 'settings'; if (b.dataset.tab) { S.setTab = b.dataset.tab; S.pane = 'page'; } else S.pane = 'nav'; render(); loadSetTab(); }
@@ -572,7 +606,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'pane') { S.pane = b.dataset.p; render(); }
     else if (a === 'stab') { S.sideTab = b.dataset.t; render(); }
     else if (a === 'nav') { await tinvoke('browser_go', { action: b.dataset.go }); }
-    else if (a === 'preview') { await setPreview(fileUrl(b.dataset.name)); S.sideTab = 'preview'; if (S.pane === 'chat' && innerWidth <= 860) S.pane = 'side'; render(); }
+    else if (a === 'preview') { await setPreview(fileUrl(fileName(b.dataset.name))); S.sideTab = 'preview'; if (S.pane === 'chat' && innerWidth <= 860) S.pane = 'side'; render(); }
     else if (a === 'openurl') { e.preventDefault(); if (S.view === 'work' && S.task) { await setPreview(b.dataset.url); S.sideTab = 'preview'; render(); } else window.open(b.dataset.url, '_blank', 'noopener'); }
     else if (a === 'wide') { S.wide = !S.wide; render(); }
     else if (a === 'stop') { b.disabled = true; await api(`/api/tasks/${S.taskId}/stop`, { method: 'POST' }); }

@@ -101,7 +101,7 @@ export async function apply(step = () => {}) {
 // 허브 업데이트는 hub 폴더만 바꾼다. 껍데기가 이 판보다 낮으면 같은 판 묶음을 다시 받아 껍데기만 새로 깐다.
 // 업데이트 직후 한 번만(판마다 한 번) 시도한다. 실패해도 허브는 옛 껍데기로 그대로 돈다.
 // 이 값은 desktop/src-tauri/tauri.conf.json 의 version 과 같아야 한다(build-release 가 확인).
-export const SHELL_VERSION = '0.3.0';
+export const SHELL_VERSION = '0.4.0';
 const APP_DIR_NAME = 'AI 학교 허브';
 export function shellNeeded() {
   return newer(SHELL_VERSION, process.env.AIHUB_SHELL_VERSION || '0.2.0');
