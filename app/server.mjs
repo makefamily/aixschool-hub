@@ -13,7 +13,7 @@ import * as learn from './learn.mjs';
 import * as sess from './sessions.mjs';
 import * as upd from '../tools/update.mjs';
 import * as stt from './stt.mjs';
-import { createTunnel, ticket, ISSUER } from './tunnel.mjs';
+import { createTunnel, ticket, claim, askMore, ISSUER } from './tunnel.mjs';
 import { createRequire } from 'node:module';
 
 // 허브를 다른 AI 창(Orca·Claude Code 터미널)에서 켰을 때 따라온 그 창의 표시를 지운다.
@@ -1015,11 +1015,12 @@ const BOOT = crypto.randomBytes(16).toString('hex'), FILE_SECRET = crypto.random
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 let phone = {}; try { phone = JSON.parse(fs.readFileSync(PHONE, 'utf8').replace(/^\uFEFF/, '')); } catch {}
-phone = { on: !!phone.on, devices: Array.isArray(phone.devices) ? phone.devices : [] };
+phone = { on: !!phone.on && !!ticket(), devices: Array.isArray(phone.devices) ? phone.devices : [] };
 const savePhone = () => fs.writeFileSync(PHONE, JSON.stringify(phone, null, 2), { mode: 0o600 });
 const tunnel = createTunnel({ port: RPORT, bootId: BOOT, onChange: () => emit({ type: 'phone' }) });
 let pairing = null, pairTries = []; // 지금 띄운 QR의 코드
-const phoneView = () => ({ on: phone.on, ...tunnel.get(), devices: phone.devices.map(({ hash, ...d }) => d) });
+const phoneView = () => ({ on: phone.on, need: !ticket(),
+  ...tunnel.get(), devices: phone.devices.map(({ hash, ...d }) => d) });
 function pairNew() {
   const code = crypto.randomBytes(16).toString('base64url'); pairing = { hash: sha(code), until: Date.now() + 5 * 60_000 };
   const qr = createRequire(import.meta.url)('./vendor/qrcode.cjs')(0, 'M'); qr.addData(`https://${tunnel.get().host}/pair#k=${code}`); qr.make();
@@ -1170,7 +1171,8 @@ async function handle(req, res, remote) {
     }
     // 폰 연결: PC에서만(폰에서는 REMOTE_BLOCK이 막는다)
     if (p === '/api/phone' && req.method === 'GET') return json(res, 200, phoneView());
-    if (p === '/api/phone/on' && req.method === 'POST') { if (!phoneReady()) return json(res, 400, { ok: false, msg: '폰 연결은 아직 준비 중이에요' }); phone.on = true; savePhone(); phoneOpen(); return json(res, 200, phoneView()); }
+    if (p === '/api/phone/on' && req.method === 'POST') { if (!phoneReady()) return json(res, 400, { ok: false, msg: '폰 연결은 아직 준비 중이에요' }); if (!ticket()) { const got = await claim(await body(req)); if (!got.ok) return json(res, 400, got); } phone.on = true; savePhone(); phoneOpen(); return json(res, 200, phoneView()); }
+    if (p === '/api/phone/ask' && req.method === 'POST') { if (!ISSUER) return json(res, 400, { ok: false, msg: '폰 연결은 아직 준비 중이에요' }); const got = await askMore(await body(req)); return json(res, got.ok ? 200 : 400, { ok: got.ok, msg: got.msg }); }
     if (p === '/api/phone/off' && req.method === 'POST') { phone.on = false; pairing = null; savePhone(); tunnel.stop(); return json(res, 200, phoneView()); }
     if (p === '/api/phone/pair' && req.method === 'POST') { if (tunnel.get().state !== 'on') return json(res, 409, { ok: false, msg: '연결이 켜진 뒤에 눌러 주세요' }); return json(res, 200, pairNew()); }
     if (p === '/api/phone/drop' && req.method === 'POST') { const b = await body(req); phone.devices = phone.devices.filter((d) => d.id !== b.id); savePhone(); for (const c of clients) if (c.phoneId && c.phoneId === b.id) c.destroy(); // 열려 있던 실시간 알림도 끊는다

@@ -492,6 +492,14 @@ function phonePage() {
   if (!p) return head + '<p class="empty">확인하는 중이에요</p>';
   const on = p.state === 'on', tx = { off: '꺼져 있어요', getting: '연결 프로그램을 받는 중이에요', starting: '연결하는 중이에요. 처음에는 1분쯤 걸려요', retry: p.msg || '다시 잇는 중이에요', on: '연결돼 있어요' }[p.state];
   const qr = on && S.qr && S.qr.until > Date.now();
+  if (p.need) { const d = S.phJoin || {}, full = d.err === 'FULL';
+    return head + `<form data-form="phjoin" class="card phcard"><p>처음 한 번만 수강생 코드를 넣어 주세요. 코드는 AI 학교 톡방에 있어요.</p>
+     <div class="field"><input name="code" value="${esc(d.code || '')}" placeholder="수강생 코드" aria-label="수강생 코드" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" required></div>
+     <div class="field"><input name="name" value="${esc(d.name || '')}" placeholder="톡방에서 쓰는 이름" aria-label="톡방에서 쓰는 이름" maxlength="20" required></div>
+     ${d.msg ? `<p role="alert"><b>${esc(d.msg)}</b></p>` : ''}
+     ${full ? `<div class="field area"><textarea name="reason" maxlength="200" aria-label="한 대 더 필요한 이유" placeholder="예: 사무실 PC와 집 노트북에서 같이 써요">${esc(d.reason || '')}</textarea></div>` : ''}
+     <div class="phrow"><button class="btn pri" ${d.busy ? 'disabled' : ''}>${d.busy ? '확인하는 중이에요' : full ? '요청 보내기' : '켜기'}</button></div></form>
+     <p class="crumb" style="margin-top:12px">한 사람이 PC 한 대에서 쓸 수 있고, 한 대 더 필요하면 요청할 수 있어요. 여기 적은 이름은 AI 학교로 보내져요. 한 사람이 몇 대를 쓰는지 확인할 때만 써요.</p>`; }
   return head + `<div class="card phcard"><div class="phrow"><p role="status"><b>${esc(tx)}</b></p><button class="btn ${p.on ? '' : 'pri'}" data-act="${p.on ? 'phoff' : 'phon'}">${p.on ? '끄기' : '켜기'}</button></div>
    ${on ? (qr ? `<div class="qr">${S.qr.svg}</div><p class="crumb">폰 카메라로 찍으면 열려요. 5분 동안 한 번만 쓸 수 있으니 다른 사람에게 보내지 마세요.</p>` : `<button class="btn pri" data-act="phqr" style="align-self:flex-start">폰 추가하기</button>`) : ''}</div>
    ${p.devices.length ? `<h3 style="margin-top:20px">연결된 폰</h3><div class="card phcard">${p.devices.map((d) => `<div class="phrow"><p><b>${esc(d.name)}</b><br><span class="crumb">마지막으로 쓴 때 ${ago(d.seen)}</span></p><button class="btn sm" data-act="phdrop" data-id="${esc(d.id)}">연결 끊기</button></div>`).join('')}</div>` : ''}
@@ -803,6 +811,14 @@ document.addEventListener('submit', async (e) => {
     else if (k === 'sched') { const on = e.submitter?.value === '1'; const r = await api(`/api/tasks/${S.taskId}/schedule`, { method: 'POST', body: { on, days: d.days, time: d.time, text: d.text } }); S.task.schedule = r.schedule; await load(); toast(on ? `예약을 켰어요 · ${schedLabel(r.schedule)}` : '예약을 껐어요'); }
     else if (k === 'mark') { const mk = e.submitter?.value; if (!mk) return; const r = await api(`/api/tasks/${S.taskId}/mark`, { method: 'POST', body: { mark: mk, note: d.note || '' } }); S.task.mark = r.mark; S.markEdit = false; await load(); toast(mk === 'good' ? '잘 됐다고 남겼어요' : '다시 해야 한다고 남겼어요'); }
     else if (k === 'url') { let u = d.u.trim(); if (!u) return; if (!/^(https?:|\/)/.test(u)) u = /\.\w{1,5}$/.test(u) && !/^www\./.test(u) && S.files.some((x) => x.name === u) ? fileUrl(u) : 'https://' + u; await setPreview(u); render(); }
+    else if (k === 'phjoin') {
+      const ask = d.reason !== undefined; S.phJoin = { ...S.phJoin, ...d, busy: true }; render();
+      const r = await fetch(`/api/phone/${ask ? 'ask' : 'on'}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(d) }).then((x) => x.json()).catch(() => ({ ok: false, msg: '허브와 연결이 끊겼어요. 허브를 다시 열어 주세요' }));
+      if (r.ok === false) S.phJoin = { ...d, msg: r.msg, err: ask ? 'FULL' : r.code };
+      else if (ask) S.phJoin = { code: d.code, name: d.name, msg: '요청을 보냈어요. 보통 하루 안에 확인해요. 받아들여지면 여기서 켜기를 누르면 돼요' };
+      else { S.phJoin = null; S.phone = r; }
+      render();
+    }
     else if (k === 'me') { await api('/api/me', { method: 'POST', body: d }); await load(); const a = S.st.auth; if (a && a.codex === false && a.claude === false) { S.view = 'settings'; S.setTab = 'ai'; S.pane = 'page'; render(); loadSetTab(); toast('먼저 AI 로그인을 해 주세요'); } else toast('오늘 탭의 새로 맡기기에서 첫 일을 맡겨 보세요'); }
     else if (k === 'authcode') { if (!d.code.trim()) return toast('코드를 붙여 넣어 주세요'); const r = await api(`/api/auth/${f.dataset.who}/code`, { method: 'POST', body: { code: d.code } }); toast(r.msg); }
     else if (k === 'key') { if (!d.value.trim()) return toast('키를 붙여 넣어 주세요'); await api('/api/connections/key', { method: 'POST', body: { name: d.name, value: d.value } }); f.reset(); S.conns = await api('/api/connections'); render(); toast('이 PC 금고에 저장했어요'); }

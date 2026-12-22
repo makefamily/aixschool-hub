@@ -21,18 +21,23 @@ export function ticket() { try { const j = JSON.parse(fs.readFileSync(path.join(
 
 // 주소 나눠 주는 곳(aixschool-phone). 빈 값이면 주소를 이미 받은 PC에서만 폰 연결이 보인다
 export const ISSUER = process.env.AIHUB_PHONE_ISSUER ?? 'https://aixschool-phone.makefamily.workers.dev';
-// 처음 켤 때 이 PC 몫의 주소를 받아 둔다. 같은 PC 표로 다시 물으면 같은 주소가 온다. 이름·계정은 보내지 않는다
-async function getTicket() {
-  const had = ticket(); if (had) return had;
-  if (!ISSUER) throw new Error('이 PC의 폰 주소가 아직 없어요');
+// 처음 켤 때 수강생 코드와 이름을 보내 이 PC 몫의 주소를 받아 둔다. 코드는 저장하지 않는다. 같은 PC 표로 다시 물으면 같은 주소가 온다
+async function issuer(p, b) {
   fs.mkdirSync(dir(), { recursive: true }); const f = path.join(dir(), 'pc-id'); let pc = '';
   try { pc = fs.readFileSync(f, 'utf8').trim(); } catch {}
   if (!/^[0-9a-f]{64}$/.test(pc)) { pc = crypto.randomBytes(32).toString('hex'); fs.writeFileSync(f, pc, { mode: 0o600 }); }
-  const r = await fetch(`${ISSUER}/ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pc }), signal: AbortSignal.timeout(20_000) });
-  const j = await r.json().catch(() => ({})); if (!r.ok || !j.host || !j.token) throw new Error(j.msg || '폰 주소를 받지 못했어요');
-  fs.writeFileSync(path.join(dir(), 'tunnel.json'), JSON.stringify({ host: j.host, token: j.token }), { mode: 0o600 });
-  const t = ticket(); if (!t) throw new Error('폰 주소를 저장하지 못했어요'); return t;
+  let r; try { r = await fetch(`${ISSUER}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pc, code: String(b.code || '').slice(0, 40), name: String(b.name || '').slice(0, 40), reason: b.reason === undefined ? undefined : String(b.reason).slice(0, 200) }), signal: AbortSignal.timeout(20_000) }); }
+  catch { return { ok: false, msg: '인터넷 연결을 확인하고 다시 눌러 주세요' }; }
+  const j = await r.json().catch(() => ({})); return r.ok ? { ...j, ok: true } : { ok: false, code: j.code || '', msg: j.msg || '지금은 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요' };
 }
+export async function claim(b) {
+  if (ticket()) return { ok: true };
+  const j = await issuer('/ticket', b); if (!j.ok) return j;
+  if (!j.host || !j.token) return { ok: false, msg: '폰 주소를 받지 못했어요' };
+  fs.writeFileSync(path.join(dir(), 'tunnel.json'), JSON.stringify({ host: j.host, token: j.token }), { mode: 0o600 });
+  return ticket() ? { ok: true } : { ok: false, msg: '폰 주소를 저장하지 못했어요' };
+}
+export const askMore = (b) => issuer('/ask', b);
 
 // 허브가 강제로 꺼지면 연결 프로그램만 남는다. 다음에 켤 때 그 번호가 아직 cloudflared일 때만 끈다
 const pidFile = () => path.join(dir(), 'cloudflared.pid');
@@ -83,7 +88,7 @@ export function createTunnel({ port, bootId, onChange }) {
     while (want && my === gen) {
       try {
         const bin = await binary(); if (my !== gen) return;
-        const t = await getTicket(); if (my !== gen) return;
+        const t = ticket(); if (!t) throw new Error('이 PC의 폰 주소가 없어요');
         set({ state: 'starting', msg: '', host: t.host });
         const c = (child = spawn(bin, ['tunnel', '--no-autoupdate', '--loglevel', 'error', '--url', `http://127.0.0.1:${port}`, 'run'], { env: { ...process.env, TUNNEL_TOKEN: t.token }, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }));
         if (c.pid) { try { fs.writeFileSync(pidFile(), String(c.pid)); } catch {} }
