@@ -12,6 +12,7 @@ import * as keys from '../tools/keys.mjs';
 import * as learn from './learn.mjs';
 import * as sess from './sessions.mjs';
 import * as upd from '../tools/update.mjs';
+import * as stt from './stt.mjs';
 
 // 허브를 다른 AI 창(Orca·Claude Code 터미널)에서 켰을 때 따라온 그 창의 표시를 지운다.
 // 남겨 두면 허브가 돌린 대화가 사람이 연 대화처럼 기록되고, 하던 일 목록에 섞인다.
@@ -376,8 +377,8 @@ setTimeout(() => { try { const L = [...myStaff(), ...mySkills()]; const miss = L
 // 기본은 맨 위. Codex는 구독이 내려 준 목록(models_cache.json) 순서 그대로, Claude는 별칭.
 // 모델은 대화를 시작할 때만 고른다(대화 중간에 바꾸면 앞 맥락을 다른 모델이 이어받아 흐려진다).
 // 보여 줄 모델(민수 지정 2026-11-25). 이름은 각 앱이 보여 주는 그대로, 맨 위가 기본이다.
-const CODEX_SHOW = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'];
-const CODEX_NAME = { 'gpt-6.2-sol': 'GPT-6.2-Sol', 'gpt-6.2-astra': 'GPT-6.2-Astra', 'gpt-6.1-terra': 'GPT-6.1 Terra', 'gpt-6-luna': 'GPT-6-Luna' };
+const CODEX_SHOW = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'];
+const CODEX_NAME = { 'gpt-6.3-astra': 'GPT-6.3-Astra', 'gpt-6.2-sol': 'GPT-6.2-Sol', 'gpt-6.2-astra': 'GPT-6.2-Astra', 'gpt-6.1-terra': 'GPT-6.1 Terra', 'gpt-6-luna': 'GPT-6-Luna' };
 let agyModels = []; // 로그인 확인 때 agy models 로 받은 그 계정의 목록(앱 표시 이름 그대로)
 function modelList() {
   // Codex: 그 PC의 구독 목록(models_cache.json)에 있는 것만, 앱이 쓰는 표시 이름으로. 목록이 없으면 정해 둔 이름으로.
@@ -979,6 +980,23 @@ const json = (res, code, o) => { res.writeHead(code, { 'content-type': MIME['.js
 // 사진 6장(장당 10MB, base64로 약 1.37배)까지 넉넉히 받고, 그보다 크면 끊는다
 const BODY_MAX = 100 << 20;
 const body = (req) => new Promise((r, no) => { let s = '', n = 0, over = false; req.setEncoding('utf8'); req.on('data', (d) => { if (over) return; n += Buffer.byteLength(d); if (n > BODY_MAX) { over = true; s = ''; no(new Error('보낸 내용이 너무 커요. 사진 수를 줄여 주세요')); return req.resume(); } s += d; }); req.on('end', () => { if (over) return; try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
+const rawBody = (req, max) => new Promise((ok, no) => { const a = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > max) { no(new Error('한 번에 3분까지 말할 수 있어요')); a.length = 0; req.resume(); return; } a.push(d); }); req.on('end', () => ok(Buffer.concat(a))); req.on('error', no); });
+// 말로 적은 글의 오타만 가벼운 AI에게 한 번 보인다(도구 없음). 로그인된 쪽을 쓰고, 안 되거나 20초를 넘기면 원래 글 그대로 둔다
+function sttFix(raw) {
+  const ask = `${stt.FIX_RULE}\n\n<말>${raw}</말>`;
+  return new Promise((resolve) => {
+    let p, out = '', over = false; const end = (v) => { if (over) return; over = true; clearTimeout(t); resolve(v); };
+    const t = setTimeout(() => { try { killTree(p); } catch {} end(raw); }, 20_000);
+    try {
+      if (authCache?.claude) { const c = cliSpawnArgs(claudeCommand(), ['-p', '--model', 'haiku', '--tools', '', '--setting-sources', '']); p = spawn(c.cmd, c.args, { cwd: hubHome(), shell: c.shell, detached: GROUP, windowsHide: true }); }
+      else if (hubCodexReady()) { const [bin, pre] = codexCommand(); p = spawn(bin, [...pre, 'exec', '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-'], { cwd: hubHome(), env: codexEnv(), detached: GROUP, windowsHide: true }); }
+      else return end(raw);
+    } catch { return end(raw); }
+    p.stdout.setEncoding('utf8'); p.stdout.on('data', (d) => { out += d; }); p.stderr.resume();
+    p.on('error', () => end(raw)); p.on('close', (c) => end(c === 0 ? stt.safeFix(raw, out) : raw));
+    p.stdin.on('error', () => {}); p.stdin.end(ask, 'utf8');
+  });
+}
 function serveFile(res, file) {
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('없음'); }
   res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache' });
@@ -1022,6 +1040,7 @@ const REMOTE_BLOCK = [
   [/^\/api\/connections\/key$/, 'POST', '키 저장·삭제'],
   [/^\/api\/auth\/(codex|claude|antigravity)\//, 'POST', 'AI 로그인·로그아웃·설치'],
   [/^\/api\/update$/, 'POST', '업데이트 적용'],
+  [/^\/api\/stt\/install$/, 'POST', '받아쓰기 받기'],
   [/^\/api\/dirs$/, null, '폴더 찾아보기'],
   [/^\/api\/(tasks\/[\w-]+\/|my\/)?reveal$/, 'POST', '폴더·터미널 열기'],
   [/^\/api\/skills\/register$/, 'POST', '스킬 등록'],
@@ -1056,12 +1075,18 @@ const server = http.createServer(async (req, res) => {
   try {
     let m;
     if (p === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(': ok\n\n'); clients.add(res); req.on('close', () => clients.delete(res)); return; }
-    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude, antigravity: authCache.antigravity } : { codex: hubCodexReady() ? null : false, claude: null } });
+    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, shell: process.env.AIHUB_SHELL_VERSION || '', teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude, antigravity: authCache.antigravity } : { codex: hubCodexReady() ? null : false, claude: null } });
     if (p === '/api/intro' && req.method === 'POST') { const b = await body(req); conf.introSeen = b.seen !== false; saveConf(); return json(res, 200, { ok: true, seen: conf.introSeen }); }
     if (p === '/api/me' && req.method === 'POST') { const b = await body(req); conf.me = String(b.me || '').slice(0, 20); if (b.team) conf.team = b.team; saveConf(); return json(res, 200, { ok: true }); }
     if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude }); }
     if (p === '/api/search') return json(res, 200, search(url.searchParams.get('q')));
     if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); if (remote && b.cwd && !(conf.recentDirs || []).some((x) => x.path === sess.expandDir(String(b.cwd)))) return json(res, 403, { ok: false, code: 'PC_ONLY', msg: '폰에서는 최근에 쓴 폴더만 고를 수 있어요. 새 폴더는 PC에서 한 번 열어 주세요' }); const rt = ['claude', 'aside', 'antigravity'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
+    // 말로 적기: 소리는 이 PC 안에서 글자로 바뀌고 바로 지운다
+    if (p === '/api/stt' && req.method === 'GET') return json(res, 200, stt.status());
+    if (p === '/api/stt/install' && req.method === 'POST') { stt.install(); return json(res, 200, stt.status()); }
+    if (p === '/api/stt/warm' && req.method === 'POST') { stt.warm(); return json(res, 200, { ok: true }); }
+    if (p === '/api/stt' && req.method === 'POST') { const b = await rawBody(req, 32000 * (stt.MAX_SEC + 5) + 44); return json(res, 200, await stt.transcribe(b)); }
+    if (p === '/api/stt/fix' && req.method === 'POST') { const b = await body(req); const raw = String(b.text || '').slice(0, 4000); return json(res, 200, { text: raw ? await sttFix(raw) : '' }); }
     if (p === '/api/models') return json(res, 200, modelList());
     if (p === '/api/dirs') return json(res, 200, sess.dirCandidates(url.searchParams.get('q') || '', { recent: conf.recentDirs || [], exclude: hubHome() }));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/))) return json(res, 200, readTask(m[1]));
@@ -1178,7 +1203,7 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/mark$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); const mk = ['good', 'redo'].includes(b.mark) ? b.mark : null; t.mark = mk ? { mark: mk, note: maskSecrets(String(b.note || '').slice(0, 200)).text, at: new Date().toISOString() } : null; writeTask(t); syncLive(t, ['mark']); return json(res, 200, { ok: true, mark: t.mark }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/ctx-dismiss$/)) && req.method === 'POST') { const t = readTask(m[1]); t.ctxDismissed = true; writeTask(t); syncLive(t, ['ctxDismissed']); return json(res, 200, { ok: true }); }
-    if ((m = p.match(/^\/files\/([\w-]+)\/(.+)$/))) { const t = readTask(m[1]); const f = path.resolve(t.cwd, m[2]); if (!f.startsWith(path.resolve(t.cwd))) { res.writeHead(403); return res.end(); } return serveFile(res, f); }
+    if ((m = p.match(/^\/files\/([\w-]+)\/(.+)$/))) { const t = readTask(m[1]); const f = path.resolve(t.cwd, m[2]); if (!f.startsWith(path.resolve(t.cwd) + path.sep)) { res.writeHead(403); return res.end(); } return serveFile(res, f); }
     if (p === '/api/client-log' && req.method === 'GET') { console.log('[미리보기]', String(url.searchParams.get('m') || '').slice(0, 400)); res.writeHead(204); return res.end(); }
     if (p === '/api/client-log' && req.method === 'POST') { const b = await body(req); console.log('[화면]', String(b.m || '').slice(0, 300)); return json(res, 200, { ok: true }); }
     // 스킬

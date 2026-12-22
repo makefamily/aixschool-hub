@@ -29,3 +29,5 @@ build/scan-result.txt
 build/*.log
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+# 배포할 때 만드는 실행 파일
+bin/

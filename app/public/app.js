@@ -28,24 +28,98 @@ function attStrip(k) {
   return `<div class="atts">${L.map((x, i) => `<div class="att"><img src="${x.data}" alt="붙인 사진 ${i + 1}"><button type="button" data-act="attdel" data-k="${esc(k)}" data-i="${i}" aria-label="사진 빼기">×</button></div>`).join('')}</div>`;
 }
 const attBtn = (k) => `<button type="button" class="btn attbtn" data-act="attpick" aria-label="사진 붙이기" title="사진 붙이기 · 캡처를 Ctrl+V(맥은 Cmd+V)로 붙여 넣어도 돼요">${ic('image', 's')}사진</button><input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif" multiple data-attin="${esc(k)}" hidden tabindex="-1">`;
-// ── 말로 적기 ── 이 PC의 받아쓰기를 켠다(맥 받아쓰기 / 윈도우 Win+H). 글자는 커서가 있는 칸에 들어오고, 보내기는 사람이 누른다.
-let micOn = null; // 받아쓰는 중인 입력칸
-const micBtn = () => `<button type="button" class="btn micbtn" data-act="mic" aria-label="말로 적기" title="말로 적기 · 누르고 말하면 글자로 적혀요. 확인하고 보내세요">${ic('mic', 's')}말하기</button>`;
-const micMark = () => { for (const b of document.querySelectorAll('.micbtn')) { const on = !!micOn && b.form?.elements.text === micOn; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); b.lastChild.textContent = on ? '그만 말하기' : '말하기'; } };
-async function mic(btn) {
-  const ta = btn.form?.elements.text; if (!ta) return;
-  const stop = micOn === ta; ta.focus();
-  if (!stop) { const n = ta.value.length; ta.setSelectionRange(n, n); }
-  let ok = false; try { ok = await window.__TAURI__?.core?.invoke?.('dictate', { on: !stop }); } catch {}
-  if (!ok) { micOn = null; micMark(); return toast(S.st?.platform === 'windows' ? '입력칸을 누르고 윈도우 키와 H를 같이 누르면 말로 적을 수 있어요' : '메뉴 막대의 편집 › 받아쓰기 시작을 누르면 말로 적을 수 있어요'); }
-  // 윈도우 음성 입력 창은 켜기·끄기가 같은 키이고 창에서 직접 닫을 수도 있어, 켜짐 표시를 따로 두지 않는다
-  micOn = stop || S.st?.platform === 'windows' ? null : ta; micMark();
+// ── 말로 적기 ── 총괄 비서에게 맡기는 칸에만 있다. 허브가 직접 녹음해 음파를 보여 주고, 이 PC 안에서 글자로 바꿔 칸에 넣는다. 보내기는 사람이 누른다.
+// S.rec: { where, st: 'need'|'get'|'open'|'on'|'work'|'fix', msg }
+const REC_MAX = 180;
+let rec = null; // 녹음 장치: { stream, ctx, node, chunks, n, rate, lv, t0 }
+const micBtn = (where) => { const on = S.rec?.where === where; return `<button type="button" class="btn micbtn ${on ? 'on' : ''}" data-act="mic" data-where="${where}" aria-pressed="${on}" title="누르고 말하면 글자로 적혀요. 확인하고 맡기세요" ${on && S.rec.st !== 'on' ? 'disabled' : ''}>${ic('mic', 's')}${on && S.rec.st === 'on' ? '다 말했어요' : '말하기'}</button>`; };
+function recHtml(where) {
+  const r = S.rec; if (r?.where !== where) return '';
+  const x = `<button type="button" class="btn sm" data-act="recx">${r.st === 'get' ? '닫기' : '그만두기'}</button>`;
+  if (r.st === 'need') return `<div class="recbar"><p><b>처음 한 번만 받아쓰기를 받아요.</b> ${(r.total / 1e9).toFixed(1)}GB라서 몇 분 걸려요. 돈은 들지 않고, 목소리는 이 PC 밖으로 나가지 않아요.${r.msg ? `<br><span class="rerr" role="alert">${esc(r.msg)}</span>` : ''}</p><button type="button" class="btn pri sm" data-act="recget">받기</button>${x}</div>`;
+  if (r.st === 'get') { const pc = Math.min(99, Math.floor(100 * (r.got || 0) / (r.total || 1))); return `<div class="recbar"><p role="status">받아쓰기를 받는 중이에요 <b class="num">${pc}%</b></p><div class="recp"><i style="width:${pc}%"></i></div>${x}</div>`; }
+  if (r.st === 'on') return `<div class="recbar on"><canvas class="recwave" width="640" height="72" aria-hidden="true"></canvas><span class="num rect">0:00</span><button type="button" class="btn pri sm" data-act="mic" data-where="${where}">다 말했어요</button>${x}<p class="rhint" role="status">듣고 있어요. 다 말하고 '다 말했어요'를 누르세요.</p></div>`;
+  return `<div class="recbar"><p role="status">${r.st === 'open' ? '마이크를 켜는 중이에요' : r.st === 'fix' ? '오타를 살펴보는 중이에요. 바로 고치거나 맡겨도 돼요' : '글자로 적는 중이에요'}</p><span class="typing recd" aria-hidden="true">…</span>${r.st === 'fix' ? '' : x}</div>`;
 }
-// 버튼을 눌러도 입력칸의 커서를 뺏지 않는다(초점이 풀리면 받아쓰기가 끊긴다)
-document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.micbtn')) e.preventDefault(); });
-// 맥 받아쓰기는 Esc·Enter로도 끝난다
-document.addEventListener('keydown', (e) => { if (micOn && (e.key === 'Escape' || e.key === 'Enter')) { micOn = null; micMark(); } }, true);
-document.addEventListener('focusout', (e) => { if (e.target === micOn) setTimeout(() => { if (micOn && document.activeElement !== micOn) { micOn = null; micMark(); } }, 200); });
+const recTa = (where) => $(`[data-form=newtask][data-where="${where}"]`)?.elements.text;
+function recStop() { const r = rec; rec = null; if (!r) return null; try { r.node.disconnect(); r.src.disconnect(); } catch {} r.stream.getTracks().forEach((t) => t.stop()); r.ctx.close().catch(() => {}); return r; }
+function recEnd(msg) { recStop(); S.rec = null; render(); if (msg) toast(msg); }
+async function mic(where) {
+  if (S.rec?.st === 'on') return S.rec.where === where ? recDone() : null;
+  if (S.rec && S.rec.st !== 'need') return;
+  if (!navigator.mediaDevices?.getUserMedia) return toast('이 화면에서는 마이크를 쓸 수 없어요. AI 학교 허브 앱에서 눌러 주세요');
+  // 맥 앱 0.5.0보다 옛 창에는 마이크 허용 문구가 없어 켜면 앱이 꺼진다
+  const old = window.__TAURI__ && S.st.platform === 'mac' && (S.st.shell || '0').split('.').map(Number).reduce((n, v) => n * 1000 + v, 0) < 5000;
+  if (old) return toast('허브 창을 새 버전으로 바꿔야 말로 적을 수 있어요. 허브를 껐다 켜고, 그래도 안 되면 AI 학교 톡방에 알려 주세요');
+  let st; try { st = await api('/api/stt'); } catch (e) { return toast(e.message); }
+  if (st.state === 'unsupported') return toast('이 PC에서는 아직 말로 적기를 쓸 수 없어요');
+  if (st.state === 'downloading') { S.rec = { where, st: 'get', ...pick(st) }; render(); return recPoll(); }
+  if (st.state !== 'ready') { S.rec = { where, st: 'need', total: st.total, msg: st.msg }; return render(); }
+  const mine = (S.rec = { where, st: 'open' }); render(); api('/api/stt/warm', { method: 'POST' }).catch(() => {});
+  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { if (S.rec === mine) recEnd(e.name === 'NotFoundError' ? '마이크를 찾지 못했어요. 마이크를 꽂고 다시 눌러 주세요' : S.st.platform === 'windows' ? '마이크가 막혀 있어요. 윈도우 설정 › 개인 정보 › 마이크에서 앱 사용을 켜 주세요' : '마이크가 막혀 있어요. 시스템 설정 › 개인정보 보호 › 마이크에서 AI 학교 허브를 켜 주세요'); return; }
+  if (S.rec !== mine) return stream.getTracks().forEach((t) => t.stop());
+  const ctx = new (window.AudioContext || window.webkitAudioContext)(); await ctx.resume().catch(() => {});
+  const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
+  const r = (rec = { stream, ctx, src, node, chunks: [], n: 0, rate: ctx.sampleRate, lv: [], t0: Date.now(), peak: 0 });
+  node.onaudioprocess = (e) => { if (rec !== r) return; const d = new Float32Array(e.inputBuffer.getChannelData(0)); r.chunks.push(d); r.n += d.length; for (let k = 0; k < 4; k++) { let m = 0; for (let i = k * 1024; i < (k + 1) * 1024 && i < d.length; i++) m = Math.max(m, Math.abs(d[i])); r.lv.push(m); r.peak = Math.max(r.peak, m); } if (r.lv.length > 128) r.lv.splice(0, r.lv.length - 128); };
+  src.connect(node); node.connect(ctx.destination);
+  stream.getAudioTracks()[0].onended = () => { if (rec === r) recDone(); };
+  mine.st = 'on'; render(); recDraw(r);
+}
+const pick = (st) => ({ got: st.got, total: st.total });
+function recDraw(r) {
+  if (rec !== r) return;
+  const sec = (Date.now() - r.t0) / 1000; if (sec >= REC_MAX) return void recDone();
+  const c = $('.recwave'); if (c) {
+    const g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H); g.fillStyle = getComputedStyle(c).color;
+    const N = 128, w = W / N; for (let i = 0; i < N; i++) { const v = r.lv[r.lv.length - N + i] || 0; const h = Math.max(3, Math.min(1, Math.sqrt(v) * 1.4) * H); g.fillRect(i * w + 1, (H - h) / 2, w - 2, h); }
+    const t = $('.rect'); if (t) t.textContent = `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+    const m = $('.rhint'); const quiet = sec > 2.5 && Math.max(0, ...r.lv.slice(-90)) < 0.01; const tx = quiet ? '소리가 거의 안 들려요. 마이크가 맞는지 보고 조금 더 크게 말해 주세요.' : `듣고 있어요. 다 말하고 '다 말했어요'를 누르세요.`; if (m && m.textContent !== tx) m.textContent = tx;
+  }
+  requestAnimationFrame(() => recDraw(r));
+}
+// 16kHz 한 채널로 줄이고, 작은 목소리는 키워서 WAV로 만든다
+async function recWav(r) {
+  const all = new Float32Array(r.n); let at = 0; for (const c of r.chunks) { all.set(c, at); at += c.length; }
+  const n = Math.max(1, Math.ceil(r.n * 16000 / r.rate)); const off = new OfflineAudioContext(1, n, 16000); const b = off.createBuffer(1, r.n, r.rate); b.copyToChannel(all, 0); const s = off.createBufferSource(); s.buffer = b; s.connect(off.destination); s.start();
+  const x = (await off.startRendering()).getChannelData(0); let peak = 0; for (const v of x) peak = Math.max(peak, Math.abs(v));
+  const gain = peak >= 0.01 ? Math.min(20, 0.9 / peak) : 1; const v = new DataView(new ArrayBuffer(44 + n * 2)); const tx = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  tx(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); tx(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); tx(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, (x[i] || 0) * gain)) * 32767, true);
+  return v.buffer;
+}
+async function recDone() {
+  const mine = S.rec, r = recStop(); if (!mine || !r) return; const { where } = mine;
+  mine.st = 'work'; render();
+  try {
+    if (!r.n) return recEnd('소리가 들어오지 않았어요. 마이크를 확인하고 다시 눌러 주세요');
+    const q = await fetch('/api/stt', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: await recWav(r) }); const j = await q.json().catch(() => ({})); if (!q.ok) throw new Error(j.msg || '받아쓰지 못했어요. 다시 말해 주세요');
+    if (S.rec !== mine) return;
+    if (!j.text) return recEnd(j.why === 'short' ? '말이 너무 짧았어요. 다시 눌러 주세요' : '목소리가 들리지 않았어요. 마이크를 확인하고 조금 더 크게 말해 주세요');
+    let ta = recTa(where); if (!ta) return recEnd();
+    ta.value = ta.value.trim() ? `${ta.value.trimEnd()} ${j.text}` : j.text;
+    const ti = ta.form.elements.title; if (!ti.value.trim()) ti.value = j.text.length > 24 ? `${j.text.slice(0, 24)}…` : j.text; const autoTitle = ti.value;
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    if (!j.fix) return recEnd();
+    mine.st = 'fix'; render(); const was = recTa(where)?.value;
+    const f = await api('/api/stt/fix', { method: 'POST', body: { text: j.text } }).catch(() => null);
+    ta = recTa(where); if (S.rec === mine) { // 그사이 사람이 고쳤으면 건드리지 않는다
+      if (f?.text && f.text !== j.text && ta && ta.value === was && was.endsWith(j.text)) { ta.value = was.slice(0, -j.text.length) + f.text; const t2 = ta.form.elements.title; if (t2.value === autoTitle) t2.value = f.text.length > 24 ? `${f.text.slice(0, 24)}…` : f.text; }
+      recEnd();
+    }
+  } catch (e) { if (S.rec === mine) recEnd(e.message); }
+}
+async function recPoll() {
+  const mine = S.rec; while (S.rec === mine && mine?.st === 'get') {
+    await new Promise((r) => setTimeout(r, 1000)); let st; try { st = await api('/api/stt'); } catch { continue; }
+    if (S.rec !== mine) return;
+    if (st.state === 'ready') { S.rec = null; render(); return toast("다 받았어요. '말하기'를 눌러 보세요"); }
+    if (st.state !== 'downloading') { S.rec = { where: mine.where, st: 'need', total: st.total, msg: st.msg }; return render(); }
+    Object.assign(mine, pick(st)); render();
+  }
+}
+
 const readUrl = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
 // 큰 캡처는 줄인다(AI가 받는 한 장 크기 제한 5MB). 글씨가 읽히게 긴 쪽 2000px까지만 줄이고, 그래도 크면 JPG로.
 async function prepImage(file) {
@@ -217,8 +291,9 @@ function newTaskForm(where) {
    ${ai.none ? `<div class="warnbox">Claude·Codex 둘 다 로그인이 필요해요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : !ai.ok('codex') ? `<div class="warnbox">Codex로 맡기려면 먼저 Codex 로그인을 해 주세요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : ''}
    <div class="field"><input name="title" placeholder="작업 이름 (예: 4주차 수업 정리 덱)" value="${esc(pf?.title || '')}" required></div>
    ${attStrip('new-' + where)}<div class="field area"><textarea name="text" rows="4" placeholder="총괄 비서에게 평소 말하듯 적어 주세요. 예) 이 메모로 블로그 글이랑 스레드 2편, 카드뉴스 5장 만들어줘 · 모르는 화면은 캡처해서 붙여 넣어도 돼요">${esc(pf?.text || '')}</textarea></div>
+   ${recHtml(where)}
    ${dirPicker(where)}
-   <div class="ctl"><div class="field" style="min-height:32px"><select name="runtime" aria-label="맡길 AI" data-rtsel>${opt('codex')}${opt('claude')}${opt('antigravity')}</select></div><div class="field" style="min-height:32px"><select name="model" aria-label="모델" aria-describedby="mhelp-${where}">${modelOpts(ai.def || 'codex')}</select></div>${attBtn('new-' + where)}${micBtn()}<span class="sp"></span><button class="go" ${ai.none ? 'disabled' : ''}>맡기기</button></div>
+   <div class="ctl"><div class="field" style="min-height:32px"><select name="runtime" aria-label="맡길 AI" data-rtsel>${opt('codex')}${opt('claude')}${opt('antigravity')}</select></div><div class="field" style="min-height:32px"><select name="model" aria-label="모델" aria-describedby="mhelp-${where}">${modelOpts(ai.def || 'codex')}</select></div>${attBtn('new-' + where)}${micBtn(where)}<span class="sp"></span><button class="go" ${ai.none ? 'disabled' : ''}>맡기기</button></div>
    <p class="mhelp" id="mhelp-${where}">모델은 맨 위가 기본이에요. 깊이 생각할 일은 위쪽 모델을 골라 새 대화로 맡기세요.</p>
 </form>`;
 }
@@ -296,7 +371,7 @@ function splitHtml() {
     const busy = t.status === 'working';
     return `<div class="spl" data-id="${id}"><div class="th"><button class="btn mob-only" data-act="pane" data-p="list" aria-label="목록으로">${ic('back', 's')}</button><span class="dot ${busy ? 'work' : t.status === 'error' ? 'err' : 'idle'}"></span><h3 title="${esc(t.title)}">${esc(t.title)}</h3>${rtChip(t)}${ctxChip(t)}${busy ? '<span class="st work">AI가 일하는 중</span>' : ''}<span class="sp"></span><button class="btn" data-act="splone" data-id="${id}" title="이 대화만 크게 보기">${ic('eye', 's')}</button><button class="btn" data-act="splx" data-id="${id}" title="이 칸 닫기" aria-label="이 칸 닫기">×</button></div>
      <div class="chat" data-chat="${id}">${chatHtml(t) || '<p class="empty">아직 대화가 없어요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
-     <div class="comp">${queueHtml(t)}<form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요' : '이어서 할 말 · Enter로 보내기'}"></textarea><div class="ctl">${attBtn('p-' + id)}${micBtn()}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
+     <div class="comp">${queueHtml(t)}<form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요' : '이어서 할 말 · Enter로 보내기'}"></textarea><div class="ctl">${attBtn('p-' + id)}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
   };
   const slots = ids.map(pane);
   if (ids.length < 2) slots.push(`<div class="spl slot"><p class="empty">왼쪽 목록에서 작업을 누르면<br>이 칸에 들어와요.</p></div>`);
@@ -372,7 +447,7 @@ function taskMain() {
    <div class="chat" id="chat">${chatHtml(t) || '<p class="empty">아래에 맡길 일을 적어 주세요. 허브에 있는 AI 직원(스킬)을 AI가 알아서 불러 써요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
    ${markBar(t)}
    <div class="comp">${queueHtml(t)}<form class="box" data-form="send" data-id="${t.id}">${attStrip('send-' + t.id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요 · 지금 일이 끝나면 이어서 해요' : '이어서 할 말 · Enter로 보내기, Shift+Enter 줄바꿈 · 캡처는 붙여 넣기'}"></textarea>
-   <div class="ctl">${attBtn('send-' + t.id)}${micBtn()}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
+   <div class="ctl">${attBtn('send-' + t.id)}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
 }
 function sidePanel() {
   const t = S.task; let pane = '';
@@ -570,7 +645,7 @@ function render() {
   const ta = $('[data-form=send] textarea'); if (ta && draft && ta.form.dataset.id === draftId && ta.value !== draft) ta.value = draft;
   renderUpd();
   { const md = $('.modal'); if (md && !md.contains(document.activeElement)) md.querySelector('input,button')?.focus(); }
-  placeNative(); micMark();
+  placeNative();
 }
 const INTRO_SAY = '오늘 한 일 메모야. 이걸로 스레드 글 2개 써줘.\n\n(여기에 오늘 한 일을 적거나 붙여 넣기)';
 function introModal() {
@@ -605,7 +680,9 @@ document.addEventListener('click', async (e) => {
       else S.updLatest = 'fail';
       render();
     }
-    else if (a === 'mic') await mic(b);
+    else if (a === 'mic') await mic(b.dataset.where);
+    else if (a === 'recx') recEnd();
+    else if (a === 'recget') { const st = await api('/api/stt/install', { method: 'POST' }); S.rec = { where: S.rec.where, st: 'get', ...pick(st) }; render(); recPoll(); }
     else if (a === 'updok') { S.updLatest = null; render(); }
     else if (a === 'updnotes') { S.updNotes = !S.updNotes; render(); }
     else if (a === 'settings') { S.view = 'settings'; if (b.dataset.tab) { S.setTab = b.dataset.tab; S.pane = 'page'; } else S.pane = 'nav'; render(); loadSetTab(); }

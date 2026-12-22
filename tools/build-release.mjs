@@ -60,6 +60,12 @@ for (const os of want) {
   fs.rmSync(path.join(OUT, os), { recursive: true, force: true });
   fs.mkdirSync(root, { recursive: true });
   stageHub(path.join(root, 'hub'));
+  if (os === 'mac') { // 말로 적기: 애플 칩 맥에서 쓰는 whisper.cpp 실행 파일(Actions가 만든다)
+    const w = path.join(REPO, 'bin', 'whisper-cli-mac-arm64');
+    if (!fs.existsSync(w)) throw new Error('bin/whisper-cli-mac-arm64 가 없어요. 말로 적기가 빠진 묶음은 만들지 않아요');
+    fs.mkdirSync(path.join(root, 'hub', 'bin'), { recursive: true }); fs.copyFileSync(w, path.join(root, 'hub', 'bin', 'whisper-cli-mac-arm64')); fs.chmodSync(path.join(root, 'hub', 'bin', 'whisper-cli-mac-arm64'), 0o755);
+    fs.copyFileSync(path.join(REPO, 'bin', 'LICENSE-whisper.cpp.txt'), path.join(root, 'hub', 'bin', 'LICENSE-whisper.cpp.txt'));
+  }
   if (os === 'mac') {
     const app = path.join(REPO, 'desktop', 'src-tauri', 'target', 'release', 'bundle', 'macos', 'AI 학교 허브.app');
     if (!fs.existsSync(app)) throw new Error('맥 앱이 없어요. desktop/src-tauri 에서 tauri build --bundles app 먼저');

@@ -151,43 +151,9 @@ async fn browser_url(app: tauri::AppHandle) -> String { app.get_webview("preview
 #[tauri::command]
 async fn browser_eval(app: tauri::AppHandle, js: String) -> Result<(), String> { app.get_webview("preview").ok_or("미리보기 없음")?.eval(&js).map_err(|e| e.to_string()) }
 
-// ── 말로 적기: 이 PC에 원래 있는 받아쓰기(맥 받아쓰기, 윈도우 음성 입력 Win+H)를 켜고 끈다.
-// 말소리는 허브가 듣거나 저장하지 않는다. 글자는 운영체제가 지금 커서가 있는 칸에 바로 넣는다.
-#[cfg(target_os = "macos")]
-fn dictate_native(on: bool) -> bool {
-    use objc2::{class, msg_send, runtime::{AnyObject, Bool}, sel};
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let s = if on { sel!(startDictation:) } else { sel!(stopDictation:) };
-        let ok: Bool = msg_send![app, respondsToSelector: s];
-        if !ok.as_bool() { return false; }
-        let nil: *mut AnyObject = std::ptr::null_mut();
-        let sent: Bool = msg_send![app, sendAction: s, to: app, from: nil];
-        sent.as_bool()
-    }
-}
-// Win+H 는 켜기·끄기가 같은 키라서 on 값을 보지 않는다
-#[cfg(windows)]
-fn dictate_native(_on: bool) -> bool {
-    #[link(name = "user32")]
-    extern "system" { fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize); }
-    const WIN: u8 = 0x5B; const H: u8 = 0x48; const UP: u32 = 2;
-    unsafe { keybd_event(WIN, 0, 0, 0); keybd_event(H, 0, 0, 0); keybd_event(H, 0, UP, 0); keybd_event(WIN, 0, UP, 0); }
-    true
-}
-#[cfg(not(any(target_os = "macos", windows)))]
-fn dictate_native(_on: bool) -> bool { false }
-
-#[tauri::command]
-async fn dictate(app: tauri::AppHandle, on: bool) -> Result<bool, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || { let _ = tx.send(dictate_native(on)); }).map_err(|e| e.to_string())?;
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
-}
-
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![browser_show, browser_hide, browser_go, browser_url, browser_eval, dictate])
+        .invoke_handler(tauri::generate_handler![browser_show, browser_hide, browser_go, browser_url, browser_eval])
         .setup(|app| {
             let ver = app.package_info().version.to_string();
             let child = spawn_server(&ver);
