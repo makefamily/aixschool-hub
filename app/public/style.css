@@ -380,10 +380,19 @@ details.more{margin-top:6px}details.more>summary{min-height:24px;padding:2px 0;f
 .mk{font-weight:500}.mk.good{color:#1a7f55}.mk.redo{color:#b86e00}
 @media (max-width:860px){.markbar{margin:0 12px}}
 /* 목록 보기 전환 */
-.seg2{display:inline-flex;border:1px solid var(--line);border-radius:var(--r-ctl);overflow:hidden;margin:4px 0 2px}
+.seg2{display:inline-flex;flex:none;align-self:flex-start;border:1px solid var(--line);border-radius:var(--r-ctl);overflow:hidden;margin:4px 0 2px}
 .seg2 button{height:26px;padding:0 10px;font-size:12px;color:var(--ink3);background:var(--card)}
 .seg2 button.on{background:var(--raised);color:var(--ink);font-weight:500}
 .seg2 button+button{border-left:1px solid var(--line)}
+/* 프로젝트별 묶음: 폴더 이름을 누르면 접고 편다 */
+.projh{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;padding:4px 8px 4px 2px;border-radius:var(--r-ctl);text-align:left;font-size:13px;font-weight:600;color:var(--ink)}
+.projh:hover{background:var(--raised)}
+.projh .pn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.projh .pn small{margin-left:6px;font-size:12px;font-weight:400;color:var(--ink3)}
+.projh .num{font-size:12px;color:var(--ink3)}
+.projh>svg{flex:none;color:var(--ink3)}
+.projh[aria-expanded="true"]>svg:first-child{transform:rotate(90deg)}
+.projb{padding-left:14px}
 /* 목록 줄마다 지우기: 줄에 마우스를 올리면 오른쪽에 X, 누르면 바로 아래에 지우기 두 가지 */
 .rw{position:relative}
 .rw>.row{padding-right:34px}

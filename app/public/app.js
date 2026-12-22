@@ -246,19 +246,44 @@ function searchBox() {
 
 // ── 내 작업 ──
 function weekKey(iso) { const d = new Date(iso || 0); const now = new Date(); const day = (x) => Math.floor((x - new Date(x.getFullYear(), 0, 1)) / 864e5); const diff = Math.floor((now - d) / 864e5); if (diff < 1 && now.getDate() === d.getDate()) return '오늘'; if (diff < 7) return '이번 주'; if (diff < 14) return '지난주'; return `${d.getMonth() + 1}월`; }
+function dateGroups(list) {
+  const groups = []; for (const t of list) { const k = t.status === 'working' ? 'AI가 하는 중' : weekKey(t.updated); let g = groups.find((x) => x.k === k); if (!g) groups.push((g = { k, name: k, items: [] })); g.items.push(t); }
+  return groups.sort((a, b) => (b.k === 'AI가 하는 중') - (a.k === 'AI가 하는 중'));
+}
+// 프로젝트별(기본): 작업 폴더가 같은 대화끼리 묶는다. 일하는 중이어도 제 프로젝트에 남는다.
+// 폴더를 고르지 않은 작업은 저마다 새 폴더라 맨 아래 한 묶음으로 둔다. 새 대화로 이어 간 것은 같은 폴더라 따로 묶인다.
+function projectGroups(list) {
+  const norm = (p) => { const x = String(p || '').normalize('NFC').replace(/\\/g, '/').replace(/\/+$/, ''); return /^([A-Za-z]:|\/\/)/.test(x) ? x.toLowerCase() : x; };
+  const by = new Map(); for (const t of list) { const k = norm(t.cwd); if (!by.has(k)) by.set(k, []); by.get(k).push(t); }
+  const groups = [], loose = [];
+  for (const [k, items] of by) {
+    if (!items[0].picked && items.length < 2) { loose.push(...items); continue; }
+    const cwd = items[0].cwd;
+    groups.push({ k, cwd, items, name: !items[0].picked ? items.at(-1).title : /AISchoolHub[\\/]my$/.test(cwd) ? '내 자료' : base(cwd) });
+  }
+  // 이름이 같은 다른 폴더는 바로 위 폴더 이름을 붙여 구분한다
+  const cnt = {}; for (const g of groups) cnt[g.name] = (cnt[g.name] || 0) + 1;
+  for (const g of groups) if (cnt[g.name] > 1) g.sub = base(g.k.split('/').slice(0, -1).join('/'));
+  if (loose.length) groups.push({ k: '-', name: '폴더를 고르지 않은 작업', items: loose });
+  return groups;
+}
+const saveClosed = () => { try { localStorage.setItem('projClosed', JSON.stringify([...S.projClosed])); } catch {} };
+function groupHtml(g, row) {
+  const n = `<span class="num" style="font-weight:400">${g.items.length}</span>`;
+  if (!S.byFolder) return `<div><div class="lbl">${esc(g.name)} ${n}</div>${g.items.map(row).join('')}</div>`;
+  const open = !S.projClosed.has(g.k);
+  return `<div class="proj"><button class="projh" data-act="projfold" data-k="${esc(g.k)}" aria-expanded="${open}" title="${esc(g.cwd || g.name)}">${ic('chev', 's')}${ic('folder', 's')}<span class="pn">${esc(g.name)}${g.sub ? `<small>${esc(g.sub)}</small>` : ''}</span>${g.items.some((t) => t.status === 'working') ? '<span class="dot work" title="AI가 일하는 중"></span>' : ''}${n}</button>${open ? `<div class="projb">${g.items.map(row).join('')}</div>` : ''}</div>`;
+}
 function workView() {
   const list = S.st.tasks;
-  // 날짜순(기본) 또는 폴더별: 실제 프로젝트 폴더에서 한 일은 폴더 이름으로, 허브가 만든 새 폴더는 한 묶음으로
-  const keyOf = (t) => t.status === 'working' ? 'AI가 하는 중' : S.byFolder ? (t.picked ? (base(t.cwd) === 'my' && /AISchoolHub[\\/]my$/.test(t.cwd) ? '내 자료 폴더' : base(t.cwd)) : '허브가 만든 새 폴더') : weekKey(t.updated);
-  const groups = []; for (const t of list) { const k = keyOf(t); let g = groups.find((x) => x.k === k); if (!g) groups.push((g = { k, items: [] })); g.items.push(t); }
-  groups.sort((a, b) => (a.k === 'AI가 하는 중' ? -1 : b.k === 'AI가 하는 중' ? 1 : S.byFolder ? (a.k === '허브가 만든 새 폴더') - (b.k === '허브가 만든 새 폴더') : 0));
+  const groups = S.byFolder ? projectGroups(list) : dateGroups(list);
   const delMenu = (t) => `<div class="rdm" role="group" aria-label="${esc(t.title)} 지우기"><div class="acts"><button class="btn" data-act="delete" data-id="${t.id}">목록에서 지우기</button><button class="btn" data-act="delete" data-id="${t.id}" data-data="1">데이터까지 지우기</button><button class="btn" data-act="rowdel" data-id="">그만두기</button></div><p class="crumb">목록에서 지우기는 AI가 만든 파일을 남겨요. 데이터까지 지우면 대화 기록과 ${t.picked ? '붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : 'AI가 만든 파일까지 지워요.'}</p></div>`;
   const row = (t) => `<div class="rw">${rowBtn(t)}${t.status === 'working' ? '' : `<button class="rdel" data-act="rowdel" data-id="${t.id}" title="지우기" aria-label="${esc(t.title)} 지우기" aria-expanded="${S.rowDel === t.id}">${X_SVG}</button>`}${S.rowDel === t.id ? delMenu(t) : ''}</div>`;
   const rowBtn = (t) => `<button class="row ${(S.split ? S.splitIds.includes(t.id) : t.id === S.taskId) ? 'on' : ''}" data-act="open" data-id="${t.id}"><span class="dot ${t.status === 'working' ? 'work' : t.status === 'error' ? 'err' : 'idle'}" style="margin-top:8px"></span><div style="min-width:0"><div class="t">${esc(t.title)}</div><div class="m">${rtName(t.runtime)} · ${ago(t.updated)}${t.mark ? ` · <span class="mk ${t.mark.mark}">${MARKS[t.mark.mark]}</span>` : ''}</div></div></button>`;
   const rail = `<div class="rail"><div class="lbl" style="display:flex;align-items:center">내 작업<span class="sp" style="flex:1"></span><button class="btn ${S.split ? 'dark' : ''}" data-act="split" title="대화 여러 개를 한 화면에 나란히 봐요">${ic('layers', 's')}${S.split ? '나란히 보기 끄기' : '나란히 보기'}</button></div>${S.split ? '<p class="crumb" style="margin:-4px 0 0">작업을 누르면 오른쪽 칸에 들어가요. 최대 4개까지요.</p>' : ''}${searchBox()}
    <details ${list.length ? '' : 'open'}><summary class="lbl" style="cursor:pointer">${ic('plus', 's')}새 작업</summary>${newTaskForm('work')}</details>
-   ${list.length ? `<div class="seg2" role="group" aria-label="목록 보기"><button class="${S.byFolder ? '' : 'on'}" data-act="byfolder" data-v="0" aria-pressed="${!S.byFolder}">날짜순</button><button class="${S.byFolder ? 'on' : ''}" data-act="byfolder" data-v="1" aria-pressed="${!!S.byFolder}">폴더별</button></div>` : ''}
-   ${groups.map((g) => `<div><div class="lbl">${S.byFolder && g.k !== 'AI가 하는 중' ? ic('folder', 's') : ''}${esc(g.k)} <span class="num" style="font-weight:400">${g.items.length}</span></div>${g.items.map(row).join('')}</div>`).join('')}
+   ${list.length ? `<div class="seg2" role="group" aria-label="목록 보기"><button class="${S.byFolder ? 'on' : ''}" data-act="byfolder" data-v="1" aria-pressed="${!!S.byFolder}">프로젝트별</button><button class="${S.byFolder ? '' : 'on'}" data-act="byfolder" data-v="0" aria-pressed="${!S.byFolder}">날짜순</button></div>` : ''}
+   ${groups.map((g) => groupHtml(g, row)).join('')}
    ${!list.length ? '<p class="empty">아직 작업이 없어요. 위 새 작업에서 맡겨 보세요.</p>' : ''}</div>`;
   if (S.split) return `<div class="body split" data-pane="${S.pane === 'list' ? 'list' : 'chat'}">${rail}${splitHtml()}</div>`;
   return `<div class="body ${S.wide ? 'wide' : ''}" data-pane="${S.pane}" style="${S.sideW ? `--side-w:${S.sideW}px` : ''}">${rail}${S.task ? taskMain() + `<div class="resizer" data-drag="side" title="끌어서 미리보기 폭 바꾸기"></div>` + sidePanel() : `<div class="mainc"><div class="page" style="background:var(--card)"><p class="empty">왼쪽에서 작업을 고르거나 새로 맡기세요.</p></div></div>`}</div>`;
@@ -616,6 +641,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'rowdel') { S.rowDel = b.dataset.id && S.rowDel !== b.dataset.id ? b.dataset.id : null; render(); }
     else if (a === 'delete') { const id = b.dataset.id || S.taskId; const t = (S.st.tasks || []).find((x) => x.id === id) || S.task; if (!t) return; const data = b.dataset.data === '1'; if (!confirm(data ? `'${t.title}' 작업을 데이터까지 지울까요?\n${t.picked ? '대화 기록과 붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : '대화 기록·붙인 사진·작업 폴더의 결과물 파일까지 지워요. 되돌릴 수 없어요.'}` : `'${t.title}' 작업을 목록에서 지울까요? 폴더의 결과물은 남아요.`)) return; const r = await api(`/api/tasks/${id}/delete`, { method: 'POST', body: { data } }); if (r.ok === false) return toast(r.msg); S.rowDel = null; S.splitIds = S.splitIds.filter((x) => x !== id); if (id === S.taskId) { S.task = null; S.taskId = null; S.pane = 'list'; } await load(); toast(data ? '데이터까지 지웠어요' : '목록에서 지웠어요'); }
     else if (a === 'byfolder') { S.byFolder = b.dataset.v === '1'; try { localStorage.setItem('byFolder', S.byFolder ? '1' : ''); } catch {} render(); }
+    else if (a === 'projfold') { const k = b.dataset.k; if (!S.projClosed.delete(k)) S.projClosed.add(k); saveClosed(); render(); }
     else if (a === 'markedit') { S.markEdit = true; render(); }
     else if (a === 'makestaff') { S.view = 'today'; S.prefill = { where: 'today', title: '새 직원 만들기', text: '내 일에 맞는 AI 직원을 하나 만들고 싶어.\n맡기고 싶은 일: (여기에 적기)\n주로 넣어 줄 것: (메모, 사진, 엑셀 등)\n받고 싶은 결과: (글, 이미지, 표 등)' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); const i = ta.value.indexOf('('); if (i > 0) ta.setSelectionRange(i, ta.value.indexOf(')', i) + 1); } }, 30); }
     else if (a === 'hire') { const s = (S.staff?.staff || []).find((x) => x.name === b.dataset.name); S.view = 'today'; S.prefill = { where: 'today', title: s ? `${s.name} · ${s.example}`.slice(0, 40) : '', text: s ? `${s.name}에게 맡길게. ${s.example}` : '' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); ta.select(); } }, 30); }
@@ -661,7 +687,9 @@ document.addEventListener('pointerdown', (e) => {
   addEventListener('pointermove', move); addEventListener('pointerup', up);
 });
 try { const w = Number(localStorage.getItem('sideW')); if (w) S.sideW = w; } catch {}
-try { S.byFolder = localStorage.getItem('byFolder') === '1'; } catch {}
+S.byFolder = true; S.projClosed = new Set();
+try { S.byFolder = localStorage.getItem('byFolder') !== ''; } catch {} // 날짜순을 직접 고른 사람만 날짜순
+try { S.projClosed = new Set(JSON.parse(localStorage.getItem('projClosed') || '[]')); } catch {}
 document.addEventListener('submit', async (e) => {
   e.preventDefault(); const f = e.target; const d = Object.fromEntries(new FormData(f)); const k = f.dataset.form;
   try {
