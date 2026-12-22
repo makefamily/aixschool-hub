@@ -54,10 +54,11 @@ async function mic(where) {
   let st; try { st = await api('/api/stt'); } catch (e) { return toast(e.message); }
   if (st.state === 'unsupported') return toast('이 PC에서는 아직 말로 적기를 쓸 수 없어요');
   if (st.state === 'downloading') { S.rec = { where, st: 'get', ...pick(st) }; render(); return recPoll(); }
+  if (st.state !== 'ready' && S.st.remote) return toast('받아쓰기는 PC 허브에서 말하기를 한 번 눌러 먼저 받아 주세요');
   if (st.state !== 'ready') { S.rec = { where, st: 'need', total: st.total, msg: st.msg }; return render(); }
   const mine = (S.rec = { where, st: 'open' }); render(); api('/api/stt/warm', { method: 'POST' }).catch(() => {});
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } }); }
-  catch (e) { if (S.rec === mine) recEnd(e.name === 'NotFoundError' ? '마이크를 찾지 못했어요. 마이크를 꽂고 다시 눌러 주세요' : S.st.platform === 'windows' ? '마이크가 막혀 있어요. 윈도우 설정 › 개인 정보 › 마이크에서 앱 사용을 켜 주세요' : '마이크가 막혀 있어요. 시스템 설정 › 개인정보 보호 › 마이크에서 AI 학교 허브를 켜 주세요'); return; }
+  catch (e) { if (S.rec === mine) recEnd(S.st.remote ? '마이크가 막혀 있어요. 폰 브라우저 설정에서 이 주소의 마이크를 허용해 주세요' : e.name === 'NotFoundError' ? '마이크를 찾지 못했어요. 마이크를 꽂고 다시 눌러 주세요' : S.st.platform === 'windows' ? '마이크가 막혀 있어요. 윈도우 설정 › 개인 정보 › 마이크에서 앱 사용을 켜 주세요' : '마이크가 막혀 있어요. 시스템 설정 › 개인정보 보호 › 마이크에서 AI 학교 허브를 켜 주세요'); return; }
   if (S.rec !== mine) return stream.getTracks().forEach((t) => t.stop());
   const ctx = new (window.AudioContext || window.webkitAudioContext)(); await ctx.resume().catch(() => {});
   const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
@@ -151,7 +152,7 @@ async function addImages(k, files) {
   } finally { S.attBusy--; }
   render(); return true;
 }
-const fileUrl = (name) => `/files/${S.taskId}/${String(name).split('/').map(encodeURIComponent).join('/')}`;
+const fileUrl = (name) => `/files/${S.taskId}/${S.task?.fkey ? `~${S.task.fkey}/` : ''}${String(name).split('/').map(encodeURIComponent).join('/')}`;
 
 // 대화 속 파일 링크 → 작업 폴더 안 파일 이름. 하위 폴더(cards/01.png)도 그대로 살린다.
 // AI는 상대 경로·전체 경로(C:\…, /Users/…)·파일:줄번호를 섞어 쓴다. 폴더 밖이거나 못 찾으면 같은 이름의 파일이 하나일 때만 그것을 연다.
@@ -452,7 +453,7 @@ function taskMain() {
 function sidePanel() {
   const t = S.task; let pane = '';
   const isFile = S.previewSrc.startsWith('/files/');
-  const bar = `<form class="urlbar" data-form="url">${nativeOk() ? `<button type="button" class="btn" data-act="nav" data-go="back" aria-label="뒤로">${ic('back', 's')}</button><button type="button" class="btn" data-act="nav" data-go="reload" aria-label="새로고침">${ic('refresh', 's')}</button>` : ''}<input name="u" value="${esc(isFile ? decodeURIComponent(S.previewSrc.split('/').slice(3).join('/')) : S.previewSrc)}" placeholder="결과물 파일 이름 또는 웹 주소" aria-label="주소"><button class="btn">열기</button><button type="button" class="btn" data-act="wide" aria-label="크게 보기">${ic(S.wide ? 'shrink' : 'expand', 's')}${S.wide ? '작게' : '크게'}</button></form>`;
+  const bar = `<form class="urlbar" data-form="url">${nativeOk() ? `<button type="button" class="btn" data-act="nav" data-go="back" aria-label="뒤로">${ic('back', 's')}</button><button type="button" class="btn" data-act="nav" data-go="reload" aria-label="새로고침">${ic('refresh', 's')}</button>` : ''}<input name="u" value="${esc(isFile ? decodeURIComponent(S.previewSrc.split('/').slice(3).join('/').replace(/^~[\w-]{32}\//, '')) : S.previewSrc)}" placeholder="결과물 파일 이름 또는 웹 주소" aria-label="주소"><button class="btn">열기</button><button type="button" class="btn" data-act="wide" aria-label="크게 보기">${ic(S.wide ? 'shrink' : 'expand', 's')}${S.wide ? '작게' : '크게'}</button></form>`;
   if (S.sideTab === 'preview') {
     if (nativeOk()) pane = bar + `<div id="native-slot" style="flex:1;min-height:300px;background:#fff"></div>`;
     else if (S.mdText != null) pane = bar + `<div class="mdview">${md(S.mdText)}</div>`;
@@ -485,9 +486,21 @@ function staffView() {
   ${(S.oss || []).length ? `<details class="card" style="margin-top:16px"><summary><b>같이 쓰면 좋은 오픈소스 ${S.oss.length}개</b> <span class="crumb">대표가 실제로 써 온 무료 도구예요. AI에게 말하면 확인을 받고 깔아서 써요</span></summary><div class="staffgrid" style="margin-top:12px">${S.oss.map((o) => `<div class="card staff"><h4>${esc(o.name)}<span class="r">${esc(o.area || '')}</span></h4><p>${esc(o.what || '')}</p>${o.license ? `<p class="crumb">라이선스: ${esc(o.license)}${o.note ? ' · ' + esc(o.note) : ''}</p>` : ''}<div class="acts">${o.say ? `<button class="btn" data-act="osshire" data-name="${esc(o.name)}">이걸로 맡기기</button>` : ''}${o.url ? `<a class="btn" href="#" data-act="openurl" data-url="${esc(o.url)}">사이트</a>` : ''}</div></div>`).join('')}</div></details>` : ''}</div>`;
 }
 
+// ── 폰 연결 ── PC에서만 보인다. 켜기 → QR 띄우기 → 폰 카메라로 찍기
+function phonePage() {
+  const p = S.phone; const head = `<h2>폰 연결</h2><p class="lead">밖에서도 폰으로 이 허브를 열어 일을 맡길 수 있어요. 폰에 앱을 깔지 않아도 돼요.</p>`;
+  if (!p) return head + '<p class="empty">확인하는 중이에요</p>';
+  const on = p.state === 'on', tx = { off: '꺼져 있어요', getting: '연결 프로그램을 받는 중이에요', starting: '연결하는 중이에요. 처음에는 1분쯤 걸려요', retry: p.msg || '다시 잇는 중이에요', on: '연결돼 있어요' }[p.state];
+  const qr = on && S.qr && S.qr.until > Date.now();
+  return head + `<div class="card phcard"><div class="phrow"><p role="status"><b>${esc(tx)}</b></p><button class="btn ${p.on ? '' : 'pri'}" data-act="${p.on ? 'phoff' : 'phon'}">${p.on ? '끄기' : '켜기'}</button></div>
+   ${on ? (qr ? `<div class="qr">${S.qr.svg}</div><p class="crumb">폰 카메라로 찍으면 열려요. 5분 동안 한 번만 쓸 수 있으니 다른 사람에게 보내지 마세요.</p>` : `<button class="btn pri" data-act="phqr" style="align-self:flex-start">폰 추가하기</button>`) : ''}</div>
+   ${p.devices.length ? `<h3 style="margin-top:20px">연결된 폰</h3><div class="card phcard">${p.devices.map((d) => `<div class="phrow"><p><b>${esc(d.name)}</b><br><span class="crumb">마지막으로 쓴 때 ${ago(d.seen)}</span></p><button class="btn sm" data-act="phdrop" data-id="${esc(d.id)}">연결 끊기</button></div>`).join('')}</div>` : ''}
+   <p class="crumb" style="margin-top:12px">허브가 켜져 있고 PC가 잠들지 않았을 때 열려요. 폰을 잃어버리면 바로 '연결 끊기'를 누르세요.</p>`;
+}
+
 // ── 설정 ──
 function settingsView() {
-  const tabs = [['me', '내 정보'], ['ai', 'AI 로그인'], ['conn', '연결'], ['skills', '내 PC 스킬'], ['rules', '규칙·스킬'], ['learn', '자동 점검']];
+  const tabs = [['me', '내 정보'], ['ai', 'AI 로그인'], ['conn', '연결'], ['skills', '내 PC 스킬'], ['rules', '규칙·스킬'], ['learn', '자동 점검'], ...(S.st.phone ? [['phone', '폰 연결']] : [])];
   const nav = `<div class="nav">${tabs.map(([k, n]) => `<button class="ni ${S.setTab === k ? 'on' : ''}" data-act="settab" data-tab="${k}">${n}${k === 'learn' && S.st.pending ? `<span class="c num">${S.st.pending}</span>` : ''}</button>`).join('')}</div>`;
   let page = '';
   const back = `<button class="btn mob-only" data-act="pane" data-p="nav" style="margin-bottom:12px">${ic('back', 's')}설정</button>`;
@@ -497,6 +510,7 @@ function settingsView() {
   if (S.setTab === 'skills') page = skillsPage();
   if (S.setTab === 'rules') page = rulesPage();
   if (S.setTab === 'learn') page = learnPage();
+  if (S.setTab === 'phone') page = phonePage();
   return `<div class="body" data-pane="${S.pane === 'page' ? 'page' : 'nav'}">${nav}<div class="page">${back}${page}</div></div>`;
 }
 function connPage() {
@@ -682,6 +696,9 @@ document.addEventListener('click', async (e) => {
     }
     else if (a === 'mic') await mic(b.dataset.where);
     else if (a === 'recx') recEnd();
+    else if (a === 'phon' || a === 'phoff') { S.qr = null; S.phone = await api(`/api/phone/${a.slice(2)}`, { method: 'POST' }); render(); }
+    else if (a === 'phqr') { S.qr = await api('/api/phone/pair', { method: 'POST' }); render(); const q = S.qr; setTimeout(() => { if (S.qr === q) { S.qr = null; if (S.view === 'settings') render(); } }, q.until - Date.now()); }
+    else if (a === 'phdrop') { S.phone = await api('/api/phone/drop', { method: 'POST', body: { id: b.dataset.id } }); render(); }
     else if (a === 'recget') { const st = await api('/api/stt/install', { method: 'POST' }); S.rec = { where: S.rec.where, st: 'get', ...pick(st) }; render(); recPoll(); }
     else if (a === 'updok') { S.updLatest = null; render(); }
     else if (a === 'updnotes') { S.updNotes = !S.updNotes; render(); }
@@ -798,6 +815,7 @@ async function loadSetTab() {
     if (S.setTab === 'learn') S.pending = await api('/api/learn/pending');
     if (S.setTab === 'ai' && !S.auth) { S.auth = await api('/api/auth'); syncLogin(); }
     if (S.setTab === 'conn') S.conns = await api('/api/connections');
+    if (S.setTab === 'phone') S.phone = await api('/api/phone');
     render();
   } catch (err) { toast(err.message); }
 }
@@ -819,9 +837,12 @@ es.onmessage = async (m) => {
   }
   if (ev.type === 'login') { const done = ev.login?.state === 'done'; S.login[ev.who] = done ? null : ev.login; if (done) toast('로그인됐어요'); if (S.view === 'settings' && S.setTab === 'ai') { const f = document.activeElement?.form?.dataset?.form === 'authcode'; const v = $('[data-form=authcode] input')?.value; render(); const i = $('[data-form=authcode] input'); if (i && v) { i.value = v; if (f) i.focus(); } } }
   if (ev.type === 'auth') { api('/api/models').then((m) => { S.models = m; }).catch(() => {}); if (S.st) { S.st.auth = { codex: ev.codex, claude: ev.claude, antigravity: ev.antigravity }; if (S.view === 'settings' && S.setTab === 'ai') { try { S.auth = await api('/api/auth'); syncLogin(); } catch {} } else S.auth = null; render(); } } // 화면을 비우지 않고 새 상태로 바꾼다
+  if (ev.type === 'phone' && !S.st?.remote) { if (ev.paired) { S.qr = null; toast(`${ev.paired}이 연결됐어요`); } if (S.view === 'settings' && S.setTab === 'phone') { S.phone = await api('/api/phone'); render(); } }
   if (ev.type === 'learn') { S.learnBusy = false; S.pending = await api('/api/learn/pending'); await load(); toast(ev.ok ? `점검 끝 · 대화 ${ev.files}개에서 후보 ${ev.candidates}개` : '점검하지 못했어요. 잠시 뒤 다시 눌러 주세요'); }
   if (ev.type === 'continued') { await load(); if (ev.ok && ev.task === S.taskId) { await openTask(ev.to); toast('새 대화로 이어갔어요'); } else if (!ev.ok) toast('정리 카드를 못 받았어요. 다시 눌러 주세요'); }
 };
+// 폰은 화면을 껐다 켜면 그동안의 알림을 놓친다. 돌아오면 다시 읽는다(쓰던 글이 있으면 건드리지 않는다)
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.st?.remote && !S.rec && !document.activeElement?.value) load().catch((e) => toast(e.message)); });
 // 주소 뒤 #task=<id> / #settings=<탭> / #staff 로 바로 열기
 async function route() {
   const h = new URLSearchParams(location.hash.slice(1));

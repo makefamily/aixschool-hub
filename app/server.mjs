@@ -13,6 +13,8 @@ import * as learn from './learn.mjs';
 import * as sess from './sessions.mjs';
 import * as upd from '../tools/update.mjs';
 import * as stt from './stt.mjs';
+import { createTunnel, ticket } from './tunnel.mjs';
+import { createRequire } from 'node:module';
 
 // 허브를 다른 AI 창(Orca·Claude Code 터미널)에서 켰을 때 따라온 그 창의 표시를 지운다.
 // 남겨 두면 허브가 돌린 대화가 사람이 연 대화처럼 기록되고, 하던 일 목록에 섞인다.
@@ -1002,23 +1004,47 @@ function serveFile(res, file) {
   res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache' });
   fs.createReadStream(file).pipe(res);
 }
-// ── 폰 열쇠 ─────────────────────────────────────────────────
-// 폰(집 밖)에서 허브를 열 때 쓰는 열쇠. hub.json의 token과 따로 둔다(AI가 hub.json을 읽을 수 있다 — tools/keys.mjs fetchKey).
-// 파일에는 해시만 남긴다. 열쇠 원문은 만들 때 한 번만 PC 화면에 보여 주고, 잃어버리면 새로 만든다(이전 열쇠는 바로 못 씀).
+// ── 폰 연결 ─────────────────────────────────────────────────
+// 폰마다 열쇠를 따로 준다. 파일에는 해시만 남기고 열쇠 원문은 그 폰의 쿠키에만 있다. hub.json의 token과는 다른 것이다.
+// 등록은 PC 화면에 띄운 QR로만 한다: 5분 동안, 한 번만 쓸 수 있는 코드.
 const PHONE = path.join(hubHome(), 'phone.json');
+const PHONE_COOKIE = '__Host-aihub_phone';
+const RPORT = PORT + 1; // 바깥에서 온 요청만 받는 입구. 여기로 들어온 것은 무조건 원격으로 본다
+const phoneReady = () => !!ticket(); // 이 PC 몫의 폰 주소가 있을 때만 폰 연결 칸이 보인다
+const BOOT = crypto.randomBytes(16).toString('hex'), FILE_SECRET = crypto.randomBytes(32);
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
-let phone = {}; try { phone = JSON.parse(fs.readFileSync(PHONE, 'utf8').replace(/^﻿/, '')); } catch {}
-const savePhone = () => fs.writeFileSync(PHONE, JSON.stringify(phone, null, 2));
-function phoneKeyNew() { const k = crypto.randomBytes(24).toString('base64url'); phone = { ...phone, hash: sha(k), created: new Date().toISOString() }; savePhone(); return k; }
-function phoneOff() { phone = { ...phone, hash: '', created: '' }; savePhone(); }
-function phoneKeyOk(req) {
-  if (!phone.hash) return false;
-  const cookie = String(req.headers.cookie || '').split(';').map((x) => x.trim()).find((x) => x.startsWith('aihub_phone='));
-  const k = req.headers['x-phone-key'] || (cookie ? decodeURIComponent(cookie.slice(12)) : '');
-  if (!k) return false;
-  const a = Buffer.from(sha(k), 'hex'), b = Buffer.from(phone.hash, 'hex');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+let phone = {}; try { phone = JSON.parse(fs.readFileSync(PHONE, 'utf8').replace(/^\uFEFF/, '')); } catch {}
+phone = { on: !!phone.on, devices: Array.isArray(phone.devices) ? phone.devices : [] };
+const savePhone = () => fs.writeFileSync(PHONE, JSON.stringify(phone, null, 2), { mode: 0o600 });
+const tunnel = createTunnel({ port: RPORT, bootId: BOOT, onChange: () => emit({ type: 'phone' }) });
+let pairing = null, pairTries = []; // 지금 띄운 QR의 코드
+const phoneView = () => ({ on: phone.on, ...tunnel.get(), devices: phone.devices.map(({ hash, ...d }) => d) });
+function pairNew() {
+  const code = crypto.randomBytes(16).toString('base64url'); pairing = { hash: sha(code), until: Date.now() + 5 * 60_000 };
+  const qr = createRequire(import.meta.url)('./vendor/qrcode.cjs')(0, 'M'); qr.addData(`https://${tunnel.get().host}/pair#k=${code}`); qr.make();
+  return { until: pairing.until, svg: qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true }) };
 }
+const phoneName = (ua) => (/iPhone/.test(ua) ? '아이폰' : /iPad/.test(ua) ? '아이패드' : /Android/.test(ua) ? '안드로이드 폰' : /Mac/.test(ua) ? '맥' : /Windows/.test(ua) ? '윈도우 PC' : '다른 기기');
+function pairUse(code, ua) {
+  const now = Date.now();
+  if (!pairing || now > pairing.until || !same(sha(code), pairing.hash)) { // 맞는 QR은 남이 마구 찍는 중에도 통과한다
+    pairTries = pairTries.filter((t) => now - t < 60_000); pairTries.push(now);
+    if (pairTries.length > 10) { pairTries.length = 10; return { status: 429, msg: '잠시 뒤 다시 해 주세요' }; }
+    return { status: 403, msg: '이미 썼거나 5분이 지난 QR이에요. PC에서 QR을 새로 띄워 주세요.' };
+  }
+  pairing = null; const key = crypto.randomBytes(32).toString('base64url'), at = new Date().toISOString();
+  phone.devices.push({ id: crypto.randomBytes(6).toString('hex'), name: phoneName(ua), created: at, seen: at, hash: sha(key) }); savePhone(); emit({ type: 'phone', paired: phoneName(ua) });
+  return { status: 200, key };
+}
+function phoneDevice(req) {
+  const c = String(req.headers.cookie || '').split(';').map((x) => x.trim()).find((x) => x.startsWith(`${PHONE_COOKIE}=`)); if (!c) return null;
+  const h = sha(c.slice(PHONE_COOKIE.length + 1)); const d = phone.devices.find((x) => same(x.hash, h)); if (!d) return null;
+  if (Date.now() - new Date(d.seen) > 5 * 60_000) { d.seen = new Date().toISOString(); savePhone(); }
+  return d;
+}
+// 폰에서 여는 결과물 주소에 붙는 표. 그 작업 폴더만 열린다. AI가 만든 HTML은 허브 화면과 떼어 놓아(sandbox) 쿠키를 못 쓰기 때문에 필요하다
+const fileKey = (id) => crypto.createHmac('sha256', FILE_SECRET).update(id).digest('base64url').slice(0, 32);
 // 이 PC 안에서 연 화면인가. 터널(Cloudflare 등)은 PC 안의 프로그램이 대신 접속하므로 주소만 보면 PC로 보인다 →
 // 주소가 루프백이고, Host가 127.0.0.1·localhost이고, 중계 표시(전달 헤더)가 없을 때만 PC로 본다. 나머지는 전부 원격.
 const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -1029,9 +1055,8 @@ function isLocal(req) {
   if (!LOCAL_HOSTS.has(String(req.headers.host || '').toLowerCase())) return false;
   return !RELAY_HEADERS.some((h) => req.headers[h] !== undefined);
 }
-// 원격으로 받을 주소(Host). 연결 방식을 정한 뒤(2단계) 채운다. 비어 있으면 원격은 모두 막힌다.
-const remoteHosts = () => new Set((phone.hosts || []).map((h) => String(h).toLowerCase()));
-function authed(req) { return isLocal(req) || (remoteHosts().has(String(req.headers.host || '').toLowerCase()) && phoneKeyOk(req)); }
+// 원격으로 받을 주소(Host)는 지금 켜진 폰 연결 주소 하나뿐이다. 꺼져 있으면 원격은 모두 막힌다.
+const remoteHosts = () => new Set(phone.on && tunnel.get().host ? [tunnel.get().host] : []);
 // 폰(원격)에서는 막는 일. PC 앞에서 사람이 직접 해야 하는 것만 막고 나머지는 PC와 같게 둔다.
 // 대화 본문에 따라 막는 것(임의 폴더 작업, 데이터까지 전체 지우기)은 각 처리 안에서 본다.
 const REMOTE_BLOCK = [
@@ -1045,13 +1070,13 @@ const REMOTE_BLOCK = [
   [/^\/api\/(tasks\/[\w-]+\/|my\/)?reveal$/, 'POST', '폴더·터미널 열기'],
   [/^\/api\/skills\/register$/, 'POST', '스킬 등록'],
   [/^\/api\/learn\/decide$/, 'POST', '규칙 반영'],
-  [/^\/api\/phone(\/|$)/, null, '폰 열쇠 관리'],
+  [/^\/api\/phone(\/|$)/, null, '폰 연결 관리'],
 ];
 function remoteBlocked(req, p) { const r = REMOTE_BLOCK.find(([re, method]) => re.test(p) && (!method || req.method === method)); return r ? r[2] : null; }
 const PC_ONLY = (what) => `${what}은(는) PC에서 해 주세요`;
 // 다른 사이트가 브라우저를 거쳐 이 PC의 허브를 부르지 못하게 한다: 주소(Host)가 이 허브가 아니거나, 다른 출처(Origin)에서 온 요청은 받지 않는다.
-function sameSite(req, p) {
-  const ok = new Set([...LOCAL_HOSTS, ...remoteHosts()]);
+function sameSite(req, p, remote) {
+  const ok = remote ? remoteHosts() : LOCAL_HOSTS;
   if (!ok.has(String(req.headers.host || '').toLowerCase())) return false;
   const o = req.headers.origin;
   if (o !== undefined && !ok.has(String(o).toLowerCase().replace(/^https?:\/\//, ''))) return false;
@@ -1065,17 +1090,49 @@ function lanAddrs() {
   return r;
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  const p = decodeURIComponent(url.pathname);
-  if (!authed(req)) { res.writeHead(403); return res.end('이 PC 안에서만 열려요'); }
-  if (!sameSite(req, p)) { res.writeHead(403); return res.end('허브 화면에서만 쓸 수 있어요'); }
-  const remote = !isLocal(req);
-  if (remote) { const why = remoteBlocked(req, p); if (why) return json(res, 403, { ok: false, code: 'PC_ONLY', msg: PC_ONLY(why) }); }
+// 폰 입구에서 등록 없이 답하는 것: 등록 화면, 연결 확인, 표가 붙은 결과물 파일. 끝까지 처리했으면 true
+async function phoneGate(req, res, p) {
+  res.setHeader('x-content-type-options', 'nosniff'); res.setHeader('referrer-policy', 'no-referrer'); res.setHeader('x-robots-tag', 'noindex'); res.setHeader('strict-transport-security', 'max-age=31536000');
+  const no = (code, t) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(t); return true; };
+  if (p === '/pair/ping' && req.method === 'GET') { res.end(BOOT); return true; }
+  if (!remoteHosts().has(String(req.headers.host || '').toLowerCase())) return no(403, '허브 화면에서만 쓸 수 있어요');
+  const m = p.match(/^\/files\/([\w-]+)\/~([\w-]{32})\/(.+)$/);
+  if (m && req.method === 'GET') { if (!same(m[2], fileKey(m[1]))) return no(403, '허브에서 다시 열어 주세요'); sendTaskFile(res, m[1], m[3], true); return true; }
+  res.setHeader('content-security-policy', "frame-ancestors 'self'");
+  if (!sameSite(req, p, true)) return no(403, '허브 화면에서만 쓸 수 있어요');
+  if (p === '/pair' && req.method === 'POST') {
+    let b = {}; try { b = JSON.parse((await rawBody(req, 2000)).toString('utf8')) || {}; } catch {} const r = pairUse(String(b.code || ''), String(req.headers['user-agent'] || ''));
+    if (r.key) res.setHeader('set-cookie', `${PHONE_COOKIE}=${r.key}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax`);
+    json(res, r.status, { ok: r.status === 200, msg: r.msg }); return true;
+  }
+  const dev = phoneDevice(req); if (dev) res.phoneId = dev.id;
+  if (p === '/pair' || !dev) { if (p.startsWith('/api/')) { json(res, 401, { ok: false, code: 'PAIR', msg: '이 폰의 연결이 끊겼어요. PC에서 QR을 다시 찍어 주세요' }); return true; } serveFile(res, path.join(REPO, 'app', 'public', 'pair.html')); return true; }
+  if (p.startsWith('/files/')) return no(403, '허브에서 다시 열어 주세요');
+  const why = remoteBlocked(req, p); if (why) { json(res, 403, { ok: false, code: 'PC_ONLY', msg: PC_ONLY(why) }); return true; }
+  return false;
+}
+function sendTaskFile(res, id, name, remote) {
+  const t = readTask(id); const f = path.resolve(t.cwd, name); if (!f.startsWith(path.resolve(t.cwd) + path.sep)) { res.writeHead(403); return res.end(); }
+  if (remote) { // 바로가기(심볼릭 링크)로 폴더 밖을 가리키는 파일은 폰에 내주지 않는다
+    let real; try { real = fs.realpathSync(f); } catch { res.writeHead(404); return res.end('없음'); }
+    if (!real.startsWith(fs.realpathSync(t.cwd) + path.sep)) { res.writeHead(403); return res.end(); }
+    if (!/\.pdf$/i.test(f)) res.setHeader('content-security-policy', 'sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads');
+  }
+  return serveFile(res, f);
+}
+const server = http.createServer((req, res) => handle(req, res, false));
+const phoneServer = http.createServer((req, res) => handle(req, res, true));
+async function handle(req, res, remote) {
+  let url, p; try { url = new URL(req.url, 'http://x'); p = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end(); }
+  if (remote) { try { if (await phoneGate(req, res, p)) return; } catch (e) { console.error('[폰 연결] 처리 못 함', e); if (!res.headersSent) res.writeHead(500); return res.end(); } }
+  else {
+    if (!isLocal(req)) { res.writeHead(403); return res.end('이 PC 안에서만 열려요'); }
+    if (!sameSite(req, p, false)) { res.writeHead(403); return res.end('허브 화면에서만 쓸 수 있어요'); }
+  }
   try {
     let m;
-    if (p === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(': ok\n\n'); clients.add(res); req.on('close', () => clients.delete(res)); return; }
-    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { me: conf.me, team: conf.team, platform: PLATFORM, shell: process.env.AIHUB_SHELL_VERSION || '', teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude, antigravity: authCache.antigravity } : { codex: hubCodexReady() ? null : false, claude: null } });
+    if (p === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(': ok\n\n'); clients.add(res); const beat = setInterval(() => res.write(': \n\n'), 25_000); req.on('close', () => { clearInterval(beat); clients.delete(res); }); return; }
+    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { remote, phone: !remote && phoneReady(), me: conf.me, team: conf.team, platform: PLATFORM, shell: process.env.AIHUB_SHELL_VERSION || '', teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude, antigravity: authCache.antigravity } : { codex: hubCodexReady() ? null : false, claude: null } });
     if (p === '/api/intro' && req.method === 'POST') { const b = await body(req); conf.introSeen = b.seen !== false; saveConf(); return json(res, 200, { ok: true, seen: conf.introSeen }); }
     if (p === '/api/me' && req.method === 'POST') { const b = await body(req); conf.me = String(b.me || '').slice(0, 20); if (b.team) conf.team = b.team; saveConf(); return json(res, 200, { ok: true }); }
     if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude }); }
@@ -1089,7 +1146,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/stt/fix' && req.method === 'POST') { const b = await body(req); const raw = String(b.text || '').slice(0, 4000); return json(res, 200, { text: raw ? await sttFix(raw) : '' }); }
     if (p === '/api/models') return json(res, 200, modelList());
     if (p === '/api/dirs') return json(res, 200, sess.dirCandidates(url.searchParams.get('q') || '', { recent: conf.recentDirs || [], exclude: hubHome() }));
-    if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/))) return json(res, 200, readTask(m[1]));
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/))) return json(res, 200, remote ? { ...readTask(m[1]), fkey: fileKey(m[1]) } : readTask(m[1]));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/send$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); return json(res, 200, send(t, String(b.text || ''), { images: b.images || [] })); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/img\/([\w.-]+)$/))) return serveFile(res, path.join(UPLOADS, m[1], m[2]));
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/files$/))) return json(res, 200, taskFiles(readTask(m[1])));
@@ -1111,10 +1168,13 @@ const server = http.createServer(async (req, res) => {
       startUpdate();
       return json(res, 200, { ok: true });
     }
-    // 폰 열쇠: PC에서만(원격은 위 REMOTE_BLOCK에서 막힘). 새로 만들면 이전 열쇠는 바로 못 쓴다.
-    if (p === '/api/phone' && req.method === 'GET') return json(res, 200, { on: !!phone.hash, created: phone.created || '', hosts: phone.hosts || [] });
-    if (p === '/api/phone/key' && req.method === 'POST') return json(res, 200, { ok: true, key: phoneKeyNew() });
-    if (p === '/api/phone/off' && req.method === 'POST') { phoneOff(); return json(res, 200, { ok: true }); }
+    // 폰 연결: PC에서만(폰에서는 REMOTE_BLOCK이 막는다)
+    if (p === '/api/phone' && req.method === 'GET') return json(res, 200, phoneView());
+    if (p === '/api/phone/on' && req.method === 'POST') { if (!phoneReady()) return json(res, 400, { ok: false, msg: '폰 연결은 아직 준비 중이에요' }); phone.on = true; savePhone(); phoneOpen(); return json(res, 200, phoneView()); }
+    if (p === '/api/phone/off' && req.method === 'POST') { phone.on = false; pairing = null; savePhone(); tunnel.stop(); return json(res, 200, phoneView()); }
+    if (p === '/api/phone/pair' && req.method === 'POST') { if (tunnel.get().state !== 'on') return json(res, 409, { ok: false, msg: '연결이 켜진 뒤에 눌러 주세요' }); return json(res, 200, pairNew()); }
+    if (p === '/api/phone/drop' && req.method === 'POST') { const b = await body(req); phone.devices = phone.devices.filter((d) => d.id !== b.id); savePhone(); for (const c of clients) if (c.phoneId && c.phoneId === b.id) c.destroy(); // 열려 있던 실시간 알림도 끊는다
+      return json(res, 200, phoneView()); }
     // 내 자료 채운 정도
     if (p === '/api/my') return json(res, 200, myStatus());
     if (p === '/api/my/reveal' && req.method === 'POST') { ensureMy(); return json(res, 200, reveal(myDir(), 'folder')); }
@@ -1203,7 +1263,7 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/mark$/)) && req.method === 'POST') { const b = await body(req); const t = readTask(m[1]); const mk = ['good', 'redo'].includes(b.mark) ? b.mark : null; t.mark = mk ? { mark: mk, note: maskSecrets(String(b.note || '').slice(0, 200)).text, at: new Date().toISOString() } : null; writeTask(t); syncLive(t, ['mark']); return json(res, 200, { ok: true, mark: t.mark }); }
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/ctx-dismiss$/)) && req.method === 'POST') { const t = readTask(m[1]); t.ctxDismissed = true; writeTask(t); syncLive(t, ['ctxDismissed']); return json(res, 200, { ok: true }); }
-    if ((m = p.match(/^\/files\/([\w-]+)\/(.+)$/))) { const t = readTask(m[1]); const f = path.resolve(t.cwd, m[2]); if (!f.startsWith(path.resolve(t.cwd) + path.sep)) { res.writeHead(403); return res.end(); } return serveFile(res, f); }
+    if ((m = p.match(/^\/files\/([\w-]+)\/(.+)$/))) return sendTaskFile(res, m[1], m[2], false);
     if (p === '/api/client-log' && req.method === 'GET') { console.log('[미리보기]', String(url.searchParams.get('m') || '').slice(0, 400)); res.writeHead(204); return res.end(); }
     if (p === '/api/client-log' && req.method === 'POST') { const b = await body(req); console.log('[화면]', String(b.m || '').slice(0, 300)); return json(res, 200, { ok: true }); }
     // 스킬
@@ -1279,7 +1339,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/static/')) { const f = path.resolve(PUB, p.slice(8)); if (!f.startsWith(PUB)) { res.writeHead(403); return res.end(); } return serveFile(res, f); }
     res.writeHead(404); res.end('없음');
   } catch (e) { console.error(`[오류] ${req.method} ${p} · ${e.stack || e}`); json(res, 500, { ok: false, msg: String(e.message || e) }); }
-});
+}
 // 업데이트 뒤 새 코드로 다시 켜기: 새 서버를 따로 띄우고 지금 서버는 끝낸다.
 // 새 서버는 앱이 직접 켠 것이 아니라서, 앱(창 프로그램)이 꺼진 것을 확인했을 때만 스스로 꺼진다.
 // 예전에는 '화면 연결이 1분 없으면' 꺼졌는데, 절전·와이파이 변경으로 연결이 잠깐 끊겨도 서버가 꺼져
@@ -1319,7 +1379,7 @@ function restartSelf() {
   const log = fs.openSync(path.join(hubHome(), 'hub.log'), 'a');
   const c = spawn(process.execPath, [path.join(REPO, 'app', 'server.mjs')], { cwd: REPO, env: { ...process.env, AIHUB_HOME: hubHome(), AIHUB_IDLE_EXIT: '1', AIHUB_APP_PID: APP_PID ? String(APP_PID) : '' }, detached: true, stdio: ['ignore', log, log], windowsHide: true });
   c.unref();
-  server.close(); for (const r of clients) { try { r.end(); } catch {} }
+  server.close(); phoneServer.close(); tunnel.stop(); for (const r of clients) { try { r.end(); } catch {} }
   setTimeout(() => process.exit(0), 300);
 }
 if (process.env.AIHUB_IDLE_EXIT) {
@@ -1333,7 +1393,11 @@ server.on('error', (e) => {
   else if (e.code === 'EADDRINUSE') console.error(`[AI 학교 허브] ${PORT}번 포트를 다른 프로그램이 20초 넘게 쓰고 있음. 작업 관리자에서 남은 Node.js를 끝내고 다시 켜기`);
   process.exit(1);
 });
+// 폰 연결을 켠 PC에서만 폰 입구를 연다
+function phoneOpen() { if (phoneServer.listening) return tunnel.start(); phoneServer.listen(RPORT, '127.0.0.1', () => { if (phone.on) tunnel.start(); }); }
+phoneServer.on('error', (e) => console.error(`[폰 연결] ${RPORT}번 입구를 열지 못함(${e.code})`));
 server.listen(PORT, '127.0.0.1', () => {
+  if (phone.on && phoneReady()) phoneOpen();
   console.log(`[AI 학교 허브] v${upd.currentVersion()} 실행 · http://127.0.0.1:${PORT} · 허브 폴더 ${hubHome()} · pid ${process.pid}`);
   // 업데이트로 다시 켜진 서버: 앱 껍데기가 이 판보다 낮으면 같은 판 묶음으로 껍데기도 바꾼다(판마다 한 번)
   if (process.env.AIHUB_IDLE_EXIT && !process.env.AIHUB_NO_SHELL_UPDATE) setTimeout(() => upd.shellUpdate((t) => console.log(t)).then((r) => { if (r !== 'started') console.log(`[앱 업데이트] 건너뜀(${r})`); }).catch((e) => console.error('[앱 업데이트] 실패(허브는 그대로 씀)', e.message)), 4000);

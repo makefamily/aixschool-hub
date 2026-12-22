@@ -1,0 +1,9 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AI 학교 허브</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#fafafa;color:#1a1a1a;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;word-break:keep-all}main{max-width:340px;padding:24px}h1{font-size:20px;margin:0 0 8px}p{margin:0;color:#555}</style></head>
+<body><main><h1 id="h">AI 학교 허브</h1><p id="p">PC 허브의 설정 › 폰 연결에서 QR을 새로 띄우고, 이 폰의 카메라로 찍어 주세요.</p></main>
+<script>
+const code = new URLSearchParams(location.hash.slice(1)).get('k'); history.replaceState(null, '', '/pair');
+const say = (h, p) => { document.getElementById('h').textContent = h; document.getElementById('p').textContent = p; };
+if (code) { say('연결하는 중이에요', '잠깐만 기다려 주세요.');
+  fetch('/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) }).then(async (r) => { const j = await r.json().catch(() => ({})); if (r.ok) location.replace('/'); else say('연결하지 못했어요', j.msg || 'PC에서 QR을 새로 띄워 주세요.'); }).catch(() => say('연결하지 못했어요', '인터넷을 확인하고 다시 찍어 주세요.')); }
+</script></body></html>
