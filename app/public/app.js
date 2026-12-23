@@ -36,7 +36,7 @@ const micBtn = (where) => { const on = S.rec?.where === where; return `<button t
 function recHtml(where) {
   const r = S.rec; if (r?.where !== where) return '';
   const x = `<button type="button" class="btn sm" data-act="recx">${r.st === 'get' ? '닫기' : '그만두기'}</button>`;
-  if (r.st === 'need') return `<div class="recbar"><p><b>처음 한 번만 받아쓰기를 받아요.</b> ${(r.total / 1e9).toFixed(1)}GB라서 몇 분 걸려요. 돈은 들지 않고, 목소리는 이 PC 밖으로 나가지 않아요.${r.msg ? `<br><span class="rerr" role="alert">${esc(r.msg)}</span>` : ''}</p><button type="button" class="btn pri sm" data-act="recget">받기</button>${x}</div>`;
+  if (r.st === 'need') return `<div class="recbar"><p><b>처음 한 번만 받아쓰기를 받아요.</b> ${(r.total / 1e9).toFixed(1)}GB라서 몇 분 걸려요. ${S.st.remote ? '파일은 PC가 받아서 폰 데이터는 거의 쓰지 않아요. 목소리는 클라우드플레어 연결을 거쳐 내 PC로 가고, 글자로 바꾸는 일은 PC에서 해요.' : '돈은 들지 않고, 목소리는 이 PC 밖으로 나가지 않아요.'}${r.msg ? `<br><span class="rerr" role="alert">${esc(r.msg)}</span>` : ''}</p><button type="button" class="btn pri sm" data-act="recget">받기</button>${x}</div>`;
   if (r.st === 'get') { const pc = Math.min(99, Math.floor(100 * (r.got || 0) / (r.total || 1))); return `<div class="recbar"><p role="status">받아쓰기를 받는 중이에요 <b class="num">${pc}%</b></p><div class="recp"><i style="width:${pc}%"></i></div>${x}</div>`; }
   if (r.st === 'on') return `<div class="recbar on"><canvas class="recwave" width="640" height="72" aria-hidden="true"></canvas><span class="num rect">0:00</span><button type="button" class="btn pri sm" data-act="mic" data-where="${where}">다 말했어요</button>${x}<p class="rhint" role="status">듣고 있어요. 다 말하고 '다 말했어요'를 누르세요.</p></div>`;
   return `<div class="recbar"><p role="status">${r.st === 'open' ? '마이크를 켜는 중이에요' : r.st === 'fix' ? '오타를 살펴보는 중이에요. 바로 고치거나 맡겨도 돼요' : '글자로 적는 중이에요'}</p><span class="typing recd" aria-hidden="true">…</span>${r.st === 'fix' ? '' : x}</div>`;
@@ -47,14 +47,13 @@ function recEnd(msg) { recStop(); S.rec = null; render(); if (msg) toast(msg); }
 async function mic(where) {
   if (S.rec?.st === 'on') return S.rec.where === where ? recDone() : null;
   if (S.rec && S.rec.st !== 'need') return;
-  if (!navigator.mediaDevices?.getUserMedia) return toast('이 화면에서는 마이크를 쓸 수 없어요. AI 학교 허브 앱에서 눌러 주세요');
+  if (!navigator.mediaDevices?.getUserMedia) return toast(S.st.remote ? '이 화면에서는 마이크를 쓸 수 없어요. 크롬이나 사파리에서 이 주소를 열어 주세요' : '이 화면에서는 마이크를 쓸 수 없어요. AI 학교 허브 앱에서 눌러 주세요');
   // 맥 앱 0.5.0보다 옛 창에는 마이크 허용 문구가 없어 켜면 앱이 꺼진다
   const old = window.__TAURI__ && S.st.platform === 'mac' && (S.st.shell || '0').split('.').map(Number).reduce((n, v) => n * 1000 + v, 0) < 5000;
   if (old) return toast('허브 창을 새 버전으로 바꿔야 말로 적을 수 있어요. 허브를 껐다 켜고, 그래도 안 되면 AI 학교 톡방에 알려 주세요');
   let st; try { st = await api('/api/stt'); } catch (e) { return toast(e.message); }
   if (st.state === 'unsupported') return toast('이 PC에서는 아직 말로 적기를 쓸 수 없어요');
   if (st.state === 'downloading') { S.rec = { where, st: 'get', ...pick(st) }; render(); return recPoll(); }
-  if (st.state !== 'ready' && S.st.remote) return toast('받아쓰기는 PC 허브에서 말하기를 한 번 눌러 먼저 받아 주세요');
   if (st.state !== 'ready') { S.rec = { where, st: 'need', total: st.total, msg: st.msg }; return render(); }
   const mine = (S.rec = { where, st: 'open' }); render(); api('/api/stt/warm', { method: 'POST' }).catch(() => {});
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } }); }

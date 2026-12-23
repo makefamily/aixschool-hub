@@ -1066,7 +1066,6 @@ const REMOTE_BLOCK = [
   [/^\/api\/connections\/key$/, 'POST', '키 저장·삭제'],
   [/^\/api\/auth\/(codex|claude|antigravity)\//, 'POST', 'AI 로그인·로그아웃·설치'],
   [/^\/api\/update$/, 'POST', '업데이트 적용'],
-  [/^\/api\/stt\/install$/, 'POST', '받아쓰기 받기'],
   [/^\/api\/dirs$/, null, '폴더 찾아보기'],
   [/^\/api\/(tasks\/[\w-]+\/|my\/)?reveal$/, 'POST', '폴더·터미널 열기'],
   [/^\/api\/skills\/register$/, 'POST', '스킬 등록'],
