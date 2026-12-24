@@ -429,3 +429,29 @@ button.ver:disabled{cursor:default;text-decoration:none}
 /* 폰 연결 */
 .phcard{max-width:480px;display:flex;flex-direction:column;gap:14px}.phrow{display:flex;align-items:center;gap:12px}.phrow p{flex:1;margin:0;line-height:1.5}
 .qr{width:220px;padding:8px;background:#fff;border:1px solid var(--line);border-radius:var(--r-ctl)}.qr svg{display:block;width:100%;height:auto}
+
+/* ── 어두운 화면(설정 › 내 정보 › 화면 색) ── 밝은 화면 값은 그대로 두고 여기서만 덮는다 */
+[data-theme=dark]{
+  color-scheme:dark;
+  --page:#0f1012;--bg:#151618;--card:#1c1e21;--raised:#26282c;--line:rgba(255,255,255,.12);--line2:rgba(255,255,255,.07);
+  --ink:#ececee;--ink2:#c3c4c8;--ink3:#a0a2a8;
+  --accent:#8fb1f7;--accent-soft:#222c42;--accent-line:rgba(143,177,247,.35);
+  --wait:#e5b567;--wait-bg:#33290f;--work:#7fcf9b;--work-bg:#16301f;--late:#f2968c;--late-bg:#3a1f1c;
+}
+[data-theme=dark] :is(.go,.btn.pri,.btn.dark,.send,.pv.a){background:#2f62d3;border-color:#2f62d3}
+[data-theme=dark] .send:disabled{background:#4a4c52}
+[data-theme=dark] :is(.mark,.toast){color:#171717}
+[data-theme=dark] .top{background:#101113}
+[data-theme=dark] :is(.seg,.mt .tr){background:#303238}
+[data-theme=dark] :is(.seg button.on,.modes span.on){background:#43464d;box-shadow:none}
+[data-theme=dark] .mt .fl:not(.hi){background:#a0a2a8}
+[data-theme=dark] .dot.idle{background:#5c5e65}
+[data-theme=dark] .pv.x{background:#4a4c52}
+[data-theme=dark] .modal{background:rgba(0,0,0,.6)}
+[data-theme=dark] .updcard{border-color:var(--line)}
+[data-theme=dark] .att{background:var(--raised)}
+[data-theme=dark] .warnbox{background:var(--late-bg);border-color:rgba(242,150,140,.3)}
+[data-theme=dark] .ctxchip .bar{background:rgba(255,255,255,.2)}
+[data-theme=dark] :is(.ctxchip.warn,.mk.redo){color:var(--wait)}
+[data-theme=dark] .ctxchip.hot{color:var(--late)}
+[data-theme=dark] .mk.good{color:var(--work)}

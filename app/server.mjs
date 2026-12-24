@@ -319,7 +319,7 @@ function finish(id, code, err) {
   else if (code !== 0) { const f = friendlyError(t.runtime, err, !!t.model); if (t.runtime === 'codex' && !t.codexPersonal && STALE_RE.test(String(err || ''))) { markCodexStale(); f.kind = 'login'; f.text = 'Codex 로그인이 끊겼어요. 설정 › AI 로그인에서 다시 로그인한 뒤 보내 주세요.'; refreshAuth(true); } pushMsg(t, { role: 'warn', kind: f.kind, text: f.text, detail: String(err).trim().split('\n').slice(-3).join(' ').slice(0, 300) }); }
   else { writeTask(t); if (t.runtime === 'codex' && !t.codexPersonal && codexStale()) { clearCodexStale(); refreshAuth(true); } }
   emit({ type: 'status', task: id, status: t.status });
-  usageCache.codex.at = 0; // 다음 조회 때 남은 양 새로 읽기
+  usageCache.codex.at = 0; if (t.runtime === 'antigravity') usageCache.antigravity.at = 0; // 다음 조회 때 남은 양 새로 읽기
   try { syncMyStaff(); } catch (e) { console.error('[내 직원]', e.message); }
   const fn = afterTurn.get(id); if (fn) { afterTurn.delete(id); try { fn(code); } catch (e) { console.error('[이어가기 오류]', e); } }
   // 일하는 동안 쌓인 '다음에 할 말'을 이어서 보낸다. 멈췄거나 실패한 뒤에는 저절로 보내지 않고 남겨 둔다(화면에서 보내기).
@@ -594,7 +594,7 @@ function startContinue(t, { followUp = '' } = {}) {
 }
 
 // ── 구독 남은 양 ────────────────────────────────────────────
-const usageCache = { codex: { at: 0, data: null }, claude: null };
+const usageCache = { codex: { at: 0, data: null }, claude: null, antigravity: { at: 0, data: null } };
 // Claude는 남은 양 조회 창구가 없어서, Claude 응답에 같이 오는 사용률(rate_limit_event)을 저장해 둔다.
 const CL_USAGE = path.join(hubHome(), 'claude-usage.json');
 try { usageCache.claude = JSON.parse(fs.readFileSync(CL_USAGE, 'utf8')); } catch {}
@@ -745,6 +745,21 @@ function installAgy() {
 }
 // Antigravity: 로그인 확인 명령이 따로 없어 남은 사용량(agy usage)이 나오면 로그인된 것으로 본다. 로그인돼 있으면 그 계정의 모델 목록도 받아 둔다.
 let agyModelsAt = 0;
+// 'Gemini Models <탭> Weekly Limit Remaining <탭> 35% <탭> 채워지는 때' 줄에서 쓴 양을 읽는다. 형식이 다르면 비워 둔다
+function saveAgyUsage(t) {
+  const m = /^Gemini[^\t\n]*\tWeekly[^\t\n]*\t\s*(\d+(?:\.\d+)?)%(?:\t([^\r\n]*))?/im.exec(t);
+  usageCache.antigravity = { at: Date.now(), data: m ? { weekly: Math.min(100, Math.max(0, Math.round(100 - Number(m[1])))), weeklyReset: (m[2] || '').trim() || null } : null };
+}
+// 조회에 5초쯤 걸려 화면을 기다리게 하지 않는다. 뒤에서 읽고, 바뀌면 알린다
+let agyUsing = false;
+function agyUsage() {
+  const c = usageCache.antigravity;
+  if (authCache?.antigravity && !agyUsing && Date.now() - c.at > 5 * 60_000) {
+    agyUsing = true; const was = JSON.stringify(c.data);
+    agyStatus().catch(() => {}).finally(() => { agyUsing = false; const n = usageCache.antigravity; n.at = Date.now(); if (JSON.stringify(n.data) !== was) emit({ type: 'usage' }); });
+  }
+  return c.data;
+}
 async function agyStatus() {
   const bin = agyCommand();
   if (!bin) return { ok: false, installed: false, text: 'Antigravity 프로그램이 없어요' };
@@ -752,6 +767,7 @@ async function agyStatus() {
   const t = ((u.stdout || '') + (u.stderr || '')).trim();
   if (u.error?.code === 'TIMEOUT') return { ok: false, installed: true, text: '확인이 오래 걸려요. 잠시 뒤 다시 확인을 눌러 주세요.' };
   const ok = u.status === 0 && /remaining/i.test(t) && !/sign in/i.test(t);
+  if (ok) saveAgyUsage(t);
   if (ok && Date.now() - agyModelsAt > 60 * 60_000) {
     const m = await cap(bin, ['models'], { timeout: 30000 });
     const list = String(m.stdout || '').split(/\r?\n/).map((l) => l.split('\t')).filter((x) => x.length >= 2 && /^[\w.-]+$/.test(x[0].trim())).map(([id, label]) => ({ id: id.trim(), label: label.trim() }));
@@ -1135,7 +1151,7 @@ async function handle(req, res, remote) {
     if (p === '/api/state' && req.method === 'GET') return json(res, 200, { remote, phone: !remote && phoneReady(), me: conf.me, team: conf.team, platform: PLATFORM, shell: process.env.AIHUB_SHELL_VERSION || '', teams: TEAMS, tasks: allTasks().map(({ messages, ...t }) => ({ ...t, last: messages.at(-1)?.text?.slice(0, 80) || '', count: messages.length })), learnConsent: conf.learnConsent, introSeen: !!conf.introSeen, pending: learn.pending(hubHome()).length, auth: authCache ? { codex: authCache.codex, claude: authCache.claude, antigravity: authCache.antigravity } : { codex: hubCodexReady() ? null : false, claude: null } });
     if (p === '/api/intro' && req.method === 'POST') { const b = await body(req); conf.introSeen = b.seen !== false; saveConf(); return json(res, 200, { ok: true, seen: conf.introSeen }); }
     if (p === '/api/me' && req.method === 'POST') { const b = await body(req); conf.me = String(b.me || '').slice(0, 20); if (b.team) conf.team = b.team; saveConf(); return json(res, 200, { ok: true }); }
-    if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude }); }
+    if (p === '/api/usage') { const c = await codexUsage(); if (url.searchParams.get('claude') === '1') await claudeProbe(true); else claudeProbe(false); return json(res, 200, { codex: c, claude: usageCache.claude, antigravity: agyUsage() }); }
     if (p === '/api/search') return json(res, 200, search(url.searchParams.get('q')));
     if (p === '/api/tasks' && req.method === 'POST') { const b = await body(req); if (remote && b.cwd && !(conf.recentDirs || []).some((x) => x.path === sess.expandDir(String(b.cwd)))) return json(res, 403, { ok: false, code: 'PC_ONLY', msg: '폰에서는 최근에 쓴 폴더만 고를 수 있어요. 새 폴더는 PC에서 한 번 열어 주세요' }); const rt = ['claude', 'aside', 'antigravity'].includes(b.runtime) ? b.runtime : 'codex'; if (rt === 'codex' && !hubCodexReady()) return json(res, 400, { ok: false, code: 'CODEX_LOGIN', msg: CODEX_LOGIN_MSG }); if (b.images?.length) { if (rt === 'aside') return json(res, 400, { ok: false, msg: 'Aside 대화에는 사진을 보낼 수 없어요' }); try { checkImages(b.images); } catch (e) { return json(res, 400, { ok: false, msg: e.message }); } } const mdl = String(b.model ?? (modelList()[rt]?.[0]?.id || '')); if (mdl && !(modelList()[rt] || []).some((x) => x.id === mdl)) return json(res, 400, { ok: false, msg: '고를 수 없는 모델이에요' }); const t = newTask({ title: b.title || '새 태스크', team: b.team, runtime: rt, cwd: b.cwd || '', extra: mdl ? { model: mdl, modelLabel: (modelList()[rt] || []).find((x) => x.id === mdl)?.label || mdl } : {} }); if (b.text || b.images?.length) { try { send(t, String(b.text || ''), { images: b.images || [] }); } catch (e) { running.delete(t.id); fs.rmSync(tfile(t.id), { force: true }); fs.rmSync(path.join(UPLOADS, t.id), { recursive: true, force: true }); throw e; } } return json(res, 200, t); }
     // 말로 적기: 소리는 이 PC 안에서 글자로 바뀌고 바로 지운다

@@ -8,6 +8,11 @@ const ic = (id, cls = '') => `<svg class="i ${cls}"><use href="#${id}"/></svg>`;
 const api = async (url, opt = {}) => { const r = await fetch(url, { headers: { 'content-type': 'application/json' }, ...opt, body: opt.body ? JSON.stringify(opt.body) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.msg || `오류 ${r.status}`); return j; };
 const S = { st: null, view: 'today', taskId: null, task: null, files: [], sideTab: 'preview', previewSrc: '', mdText: null, usage: null, q: '', res: [], setTab: 'ai', scan: null, scanBusy: false, pane: 'list', learnBusy: false, pending: [], rules: null, auth: null, dir: {}, staff: null, skills: null, prefill: null, my: null, conns: null, oss: null, login: {}, split: false, splitIds: [], splitTasks: {}, att: {} };
 try { const v = JSON.parse(localStorage.getItem('split') || 'null'); if (v) { S.split = !!v.on; S.splitIds = (v.ids || []).slice(0, 4); } } catch {}
+// 화면 색: 고른 값은 이 기기에만 남는다. 첫 그림 전에 칠하는 줄은 index.html에 있다
+const theme = () => { try { return localStorage.getItem('theme') || ''; } catch { return ''; } };
+const darkMq = matchMedia('(prefers-color-scheme: dark)');
+function paintTheme() { const t = theme(); document.documentElement.dataset.theme = t === 'dark' || (t === 'auto' && darkMq.matches) ? 'dark' : 'light'; }
+darkMq.addEventListener?.('change', paintTheme);
 function saveSplit() { try { localStorage.setItem('split', JSON.stringify({ on: S.split, ids: S.splitIds })); } catch {} }
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3600); }
 const ago = (iso) => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? '방금' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
@@ -511,7 +516,7 @@ function settingsView() {
   const nav = `<div class="nav">${tabs.map(([k, n]) => `<button class="ni ${S.setTab === k ? 'on' : ''}" data-act="settab" data-tab="${k}">${n}${k === 'learn' && S.st.pending ? `<span class="c num">${S.st.pending}</span>` : ''}</button>`).join('')}</div>`;
   let page = '';
   const back = `<button class="btn mob-only" data-act="pane" data-p="nav" style="margin-bottom:12px">${ic('back', 's')}설정</button>`;
-  if (S.setTab === 'me') page = `<h2>내 정보</h2><p class="lead">허브 화면에 보이는 이름이에요. 이 PC 밖으로 나가지 않아요.</p><form data-form="me" class="card" style="max-width:480px;display:flex;flex-direction:column;gap:10px"><div class="field"><input name="me" value="${esc(S.st.me)}" placeholder="이름" aria-label="이름"></div><button class="btn dark" style="align-self:flex-start">저장</button></form><div class="card" style="max-width:480px;margin-top:12px"><h4>허브 안내</h4><p class="md">처음 열었을 때 나온 안내를 다시 봐요.</p><div class="acts"><button class="btn" data-act="introshow">안내 다시 보기</button></div></div>`;
+  if (S.setTab === 'me') page = `<h2>내 정보</h2><p class="lead">허브 화면에 보이는 이름이에요. 이 PC 밖으로 나가지 않아요.</p><form data-form="me" class="card" style="max-width:480px;display:flex;flex-direction:column;gap:10px"><div class="field"><input name="me" value="${esc(S.st.me)}" placeholder="이름" aria-label="이름"></div><button class="btn dark" style="align-self:flex-start">저장</button></form><div class="card" style="max-width:480px;margin-top:12px"><h4>화면 색</h4><p class="md">이 기기에서만 바뀌어요. 폰과 PC를 따로 고를 수 있어요.</p><div class="seg2" role="group" aria-label="화면 색">${[['', '밝게'], ['dark', '어둡게'], ['auto', '기기 설정대로']].map(([v, n]) => `<button type="button" class="${theme() === v ? 'on' : ''}" aria-pressed="${theme() === v}" data-act="theme" data-v="${v}">${n}</button>`).join('')}</div></div><div class="card" style="max-width:480px;margin-top:12px"><h4>허브 안내</h4><p class="md">처음 열었을 때 나온 안내를 다시 봐요.</p><div class="acts"><button class="btn" data-act="introshow">안내 다시 보기</button></div></div>`;
   if (S.setTab === 'ai') page = `<h2>AI 로그인</h2><p class="lead">허브는 내 구독으로 일해요. 셋 중 하나만 로그인돼 있어도 돼요. 로그인을 누르면 브라우저에 로그인 창이 열리고, 마치면 여기가 자동으로 바뀌어요.</p>${S.auth ? [['codex', 'Codex (ChatGPT 구독)'], ['claude', 'Claude (Claude 구독)'], ['antigravity', 'Antigravity (구글 구독)']].map(([w, n]) => { const a = S.auth[w] || {}; const L = S.login[w]; const busy = L && ['opening', 'waiting', 'checking'].includes(L.state); return `<div class="card" style="max-width:640px;margin-bottom:12px"><h4>${n}<span class="r"><span class="st ${a.ok ? 'work' : 'wait'}">${a.ok ? '로그인됨' : busy ? '로그인하는 중' : a.installed ? '로그인 필요' : '프로그램 없음'}</span></span></h4><p class="md">${esc(a.text || '')}</p>${busy ? '' : `<div class="acts">${a.installed ? `<button class="btn ${a.ok ? '' : 'pri'}" data-act="authlogin" data-who="${w}">${a.ok ? '다시 로그인' : '로그인'}</button>${a.ok && w !== 'antigravity' ? `<button class="btn" data-act="authlogout" data-who="${w}">로그아웃</button>` : ''}` : w === 'antigravity' ? `<button class="btn pri" data-act="agyinstall" ${S.agyInstalling ? 'disabled' : ''}>${S.agyInstalling ? '설치하는 중… 1~3분 걸려요' : 'Antigravity 설치'}</button>` : '<span class="crumb">강사에게 설치를 부탁하세요. 설치한 뒤 아래 다시 확인을 누르면 로그인 버튼이 나와요.</span>'}</div>`}${loginBox(w, L)}</div>`; }).join('') + `<button class="btn" data-act="authrefresh">${ic('refresh', 's')}다시 확인</button>` + pcCard(S.auth.pc) : '<p class="empty">확인하는 중…</p>'}`;
   if (S.setTab === 'conn') page = connPage();
   if (S.setTab === 'skills') page = skillsPage();
@@ -587,14 +592,18 @@ function learnPage() {
 }
 
 // ── 아래 줄: 구독 사용량 ──
+// 지금 쓰는 AI: 작업을 보고 있으면 그 작업의 AI, 아니면 맡기는 칸에서 고른 AI
+const nowAi = () => (S.view === 'work' && S.task ? S.task.runtime : $('[data-form=newtask] [name=runtime]')?.value) || (S.st && aiChoices().def) || '';
 function sbHtml() {
   const u = S.usage?.codex; const cl = S.usage?.claude; const a = S.st?.auth;
   const bar = (v) => `<span class="tr"><span class="fl ${v >= 80 ? 'hi' : ''}" style="width:${Math.min(100, v)}%"></span></span>`;
   const day = (t) => { if (!t) return ''; const d = new Date(typeof t === 'number' && t < 1e12 ? t * 1000 : t); return isNaN(d) ? '' : ` · ${d.getMonth() + 1}/${d.getDate()} 다시 채워짐`; };
-  const parts = [];
-  if (!a || a.codex !== false) parts.push(u && u.weekly != null ? `<span class="mt">Codex 이번 주 ${bar(u.weekly)}<b class="num">${u.weekly}%</b> 씀${day(u.weeklyReset)}</span>` : '<span>Codex 사용량 확인 중…</span>');
-  if (!a || a.claude !== false) parts.push(cl && (cl.weekly != null || cl.fiveHour != null) ? `<span class="mt">Claude 이번 주 ${bar(cl.weekly ?? 0)}<b class="num">${cl.weekly ?? 0}%</b> 씀${day(cl.weeklyReset)}</span>` : '<span>Claude 사용량 확인 중…</span>');
-  return `${parts.join('')}<span class="sp"></span><button class="ver" data-act="vercheck" title="눌러서 새 버전이 있는지 확인해요" ${S.verChecking ? 'disabled' : ''}>${S.verChecking ? '새 버전 확인하는 중…' : `AI 학교 허브${S.upd?.current && S.upd.current !== 'dev' ? ` v${esc(S.upd.current)}` : ''}`}</button>`;
+  const parts = {}; const one = (k, n, x) => { parts[k] = x ? `<span class="mt">${n} 이번 주 ${bar(x.weekly ?? 0)}<b class="num">${x.weekly ?? 0}%</b> 씀${day(x.weeklyReset)}</span>` : `<span>${n} 사용량 확인 중…</span>`; };
+  if (!a || a.codex !== false) one('codex', 'Codex', u?.weekly != null && u);
+  if (!a || a.claude !== false) one('claude', 'Claude', (cl?.weekly != null || cl?.fiveHour != null) && cl);
+  if (a?.antigravity) one('antigravity', 'Antigravity', S.usage?.antigravity);
+  const now = nowAi(), keys = Object.keys(parts).sort((x, y) => (y === now) - (x === now)); // 지금 고른 AI를 맨 앞에
+  return `${keys.map((k) => parts[k]).join('')}<span class="sp"></span><button class="ver" data-act="vercheck" title="눌러서 새 버전이 있는지 확인해요" ${S.verChecking ? 'disabled' : ''}>${S.verChecking ? '새 버전 확인하는 중…' : `AI 학교 허브${S.upd?.current && S.upd.current !== 'dev' ? ` v${esc(S.upd.current)}` : ''}`}</button>`;
 }
 function renderSB() { const el = $('#sb'); if (el) el.innerHTML = sbHtml(); }
 
@@ -714,6 +723,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'open') { if (b.dataset.id) { if (S.split && S.view === 'work' && b.classList.contains('row')) await addSplit(b.dataset.id); else { if (S.split) { S.split = false; saveSplit(); } await openTask(b.dataset.id); } } }
     else if (a === 'split') await toggleSplit();
     else if (a === 'introclose') { await closeIntro(); render(); }
+    else if (a === 'theme') { try { localStorage.setItem('theme', b.dataset.v); } catch {} paintTheme(); render(); }
     else if (a === 'introshow') { S.introOpen = true; render(); }
     else if (a === 'introstart') { await closeIntro(); S.view = 'today'; S.prefill = { where: 'today', title: '오늘 한 일로 스레드 글', text: INTRO_SAY }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); const i = ta.value.indexOf('('); if (i > 0) ta.setSelectionRange(i, ta.value.length); } }, 30); }
     else if (a === 'splx') { S.splitIds = S.splitIds.filter((x) => x !== b.dataset.id); delete S.splitTasks[b.dataset.id]; saveSplit(); render(); }
@@ -763,7 +773,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'decide') { const r = await api('/api/learn/decide', { method: 'POST', body: { id: b.dataset.id, choice: b.dataset.c } }); toast(r.choice === 'discard' ? '버렸어요' : r.ok ? (r.choice === 'skill' ? '내 스킬에 저장했어요' : '내 규칙에 저장했어요') : (r.msg || '넣지 못했어요')); S.pending = await api('/api/learn/pending'); S.rules = null; await load(); }
   } catch (err) { toast(err.message); S.scanBusy = false; render(); }
 });
-document.addEventListener('change', async (e) => { const el = e.target; if (el.matches?.('[data-rtsel]')) { const ms = el.form.elements.model; if (ms) ms.innerHTML = modelOpts(el.value); return; } if (el.dataset?.attin) { await addImages(el.dataset.attin, el.files); el.value = ''; return; } if (el.dataset.act === 'consent') { await api('/api/learn/consent', { method: 'POST', body: { on: el.checked } }); await load(); } });
+document.addEventListener('change', async (e) => { const el = e.target; if (el.matches?.('[data-rtsel]')) { const ms = el.form.elements.model; if (ms) ms.innerHTML = modelOpts(el.value); renderSB(); return; } if (el.dataset?.attin) { await addImages(el.dataset.attin, el.files); el.value = ''; return; } if (el.dataset.act === 'consent') { await api('/api/learn/consent', { method: 'POST', body: { on: el.checked } }); await load(); } });
 document.addEventListener('input', (e) => { const el = e.target; if (el.dataset.dirq) { clearTimeout(dirTimer); const w = el.dataset.dirq, v = el.value; dirTimer = setTimeout(() => loadDirs(w, v), 180); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (S.introOpen || (S.st && S.st.me && !S.st.introSeen)) && $('.modal .intro')) { e.preventDefault(); closeIntro().then(render); return; }
@@ -853,6 +863,7 @@ es.onmessage = async (m) => {
   if (ev.type === 'login') { const done = ev.login?.state === 'done'; S.login[ev.who] = done ? null : ev.login; if (done) toast('로그인됐어요'); if (S.view === 'settings' && S.setTab === 'ai') { const f = document.activeElement?.form?.dataset?.form === 'authcode'; const v = $('[data-form=authcode] input')?.value; render(); const i = $('[data-form=authcode] input'); if (i && v) { i.value = v; if (f) i.focus(); } } }
   if (ev.type === 'auth') { api('/api/models').then((m) => { S.models = m; }).catch(() => {}); if (S.st) { S.st.auth = { codex: ev.codex, claude: ev.claude, antigravity: ev.antigravity }; if (S.view === 'settings' && S.setTab === 'ai') { try { S.auth = await api('/api/auth'); syncLogin(); } catch {} } else S.auth = null; render(); } } // 화면을 비우지 않고 새 상태로 바꾼다
   if (ev.type === 'phone' && !S.st?.remote) { if (ev.paired) { S.qr = null; toast(`${ev.paired}이 연결됐어요`); } if (S.view === 'settings' && S.setTab === 'phone') { S.phone = await api('/api/phone'); render(); } }
+  if (ev.type === 'usage') loadUsage();
   if (ev.type === 'learn') { S.learnBusy = false; S.pending = await api('/api/learn/pending'); await load(); toast(ev.ok ? `점검 끝 · 대화 ${ev.files}개에서 후보 ${ev.candidates}개` : '점검하지 못했어요. 잠시 뒤 다시 눌러 주세요'); }
   if (ev.type === 'continued') { await load(); if (ev.ok && ev.task === S.taskId) { await openTask(ev.to); toast('새 대화로 이어갔어요'); } else if (!ev.ok) toast('정리 카드를 못 받았어요. 다시 눌러 주세요'); }
 };
