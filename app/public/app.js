@@ -239,7 +239,7 @@ function topbar() {
 // ── 업데이트 알림: 앱 오른쪽 아래(상태 줄 위)에 카드로 뜬다 ──
 const X_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
 function updCardHtml() {
-  const u = S.upd; if (!u) return '';
+  const u = S.upd; if (!u || S.updAsk) return '';
   if (u.updating) return `<div class="updcard" role="status" aria-live="polite" aria-label="업데이트하는 중"><div class="uc-head"><h3>업데이트하는 중</h3></div><p>${esc(u.updating)}</p><div class="uc-bar"><i></i></div><p class="uc-sub">끝나면 화면이 저절로 새로 열려요.</p></div>`;
   if (u.waiting) return `<div class="updcard" role="status" aria-live="polite" aria-label="업데이트 기다리는 중"><div class="uc-head"><h3>업데이트 기다리는 중</h3></div><p>하는 중인 일이 끝나면 업데이트할게요.</p><p class="uc-sub">대화는 끊기지 않아요. 끝나면 저절로 새 버전으로 바꿔요.</p></div>`;
   if (S.updLatest) return `<div class="updcard" role="status" aria-live="polite" aria-label="새 버전 확인"><div class="uc-head"><h3>${S.updLatest === 'ok' ? '지금 최신 버전이에요' : '새 버전을 확인하지 못했어요'}</h3><button class="uc-x" data-act="updok" aria-label="닫기" title="닫기">${X_SVG}</button></div><p>${S.updLatest === 'ok' ? `AI 학교 허브 <span class="num">v${esc(u.current)}</span>을 쓰고 있어요.` : '인터넷 연결을 확인하고 다시 눌러 주세요.'}</p></div>`;
@@ -665,7 +665,7 @@ function render() {
   const forms = [...document.querySelectorAll('[data-form=newtask]')].map((f) => [f.dataset.where, f.elements.title.value, f.elements.text.value, f.elements.runtime.value, f.elements.model?.value || '']);
   const foc = document.activeElement; const focSel = foc?.dataset?.dirq ? `[data-dirq="${foc.dataset.dirq}"]` : foc?.form?.dataset?.form === 'newtask' ? `[data-form=newtask][data-where="${foc.form.dataset.where}"] [name="${foc.name}"]` : null;
   const body = S.view === 'today' ? `<div class="body">${todayView()}</div>` : S.view === 'work' ? workView() : S.view === 'staff' ? `<div class="body">${staffView()}</div>` : settingsView();
-  paint(topbar() + body + `<div class="sb" id="sb">${sbHtml()}</div>` + mtab() + (!S.st.me ? meModal() : (!S.st.introSeen || S.introOpen) ? introModal() : ''));
+  paint(topbar() + body + `<div class="sb" id="sb">${sbHtml()}</div>` + mtab() + (!S.st.me ? meModal() : (!S.st.introSeen || S.introOpen) ? introModal() : S.updAsk ? updAskModal() : ''));
   if (!S.prefill) for (const [w, ti, tx, rt, mo] of forms) { const f = $(`[data-form=newtask][data-where="${w}"]`); if (f) { const E = f.elements; E.title.value = ti; if (E.text.value !== tx) E.text.value = tx; if (!E.runtime.querySelector(`option[value="${rt}"]`)?.disabled) E.runtime.value = rt; if (E.model) { E.model.innerHTML = modelOpts(E.runtime.value, mo); } } }
   S.prefill = null;
   if (focSel) { const el = $(focSel); if (el && el !== document.activeElement) { el.focus(); try { const n = el.value.length; el.setSelectionRange(n, n); } catch {} } }
@@ -687,6 +687,8 @@ function introModal() {
    <p class="crumb">이 안내는 설정 › 내 정보에서 다시 볼 수 있어요.</p></div></div>`;
 }
 async function closeIntro() { S.introOpen = false; if (!S.st.introSeen) { S.st.introSeen = true; try { await api('/api/intro', { method: 'POST', body: { seen: true } }); } catch {} } }
+// 업데이트는 hub 폴더를 새 묶음과 똑같이 맞춘다(고친 것은 덮이고, 안에 새로 만든 파일은 지워진다). 직접 고쳐 쓰는 사람에게 누르기 전에 알린다
+function updAskModal() { return `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="updask-h"><div class="card updask"><h4 id="updask-h">허브를 직접 고쳐서 쓰고 계신가요?</h4><p>업데이트하면 <b>직접 고친 부분이 새 버전으로 덮여 사라질 수 있어요.</b> AISchoolHub 안의 hub 폴더에 새로 만든 파일도 같이 지워져요.</p><p>남기고 싶은 것은 먼저 <b>hub 폴더 밖에 다른 이름으로</b> 복사해 두세요. 앞으로 새로 만드는 것도 그렇게 따로 만들어 주세요.</p><p class="uc-sub">고친 적이 없으면 그대로 업데이트하면 돼요. 맡긴 일과 대화는 그대로 남아요.</p><div class="acts"><button class="btn" data-act="updaskno">나중에</button><button class="btn dark" data-act="updgo">업데이트</button></div></div></div>`; }
 function meModal() { return `<div class="modal" role="dialog" aria-modal="true" aria-label="처음 오셨어요"><form class="card" data-form="me"><h4>처음 오셨어요</h4><p class="md" style="margin-bottom:10px">허브에서 부를 이름을 적어 주세요. 이 PC 밖으로 나가지 않아요.</p><div class="field" style="margin-bottom:12px"><input name="me" placeholder="이름" aria-label="이름" required></div><button class="btn dark">시작</button></form></div>`; }
 
 // ── 누르기 ──
@@ -696,7 +698,9 @@ document.addEventListener('click', async (e) => {
   const a = b.dataset.act;
   try {
     if (a === 'go') { S.view = b.dataset.v; if (S.view === 'work') S.pane = S.task ? S.pane : 'list'; if (S.view === 'settings') { S.pane = 'nav'; loadSetTab(); } if (S.view === 'staff' && !S.staff) { S.staff = await api('/api/staff'); S.oss = await api('/api/open-source').catch(() => []); } if (S.view === 'today') S.my = await api('/api/my').catch(() => S.my); render(); }
-    else if (a === 'update') { const r = await api('/api/update', { method: 'POST' }); if (r.waiting) S.upd.waiting = true; else S.upd.updating = '시작'; render(); }
+    else if (a === 'update') { S.updAsk = true; render(); }
+    else if (a === 'updaskno') { S.updAsk = false; render(); }
+    else if (a === 'updgo') { S.updAsk = false; const r = await api('/api/update', { method: 'POST' }); if (r.waiting) S.upd.waiting = true; else S.upd.updating = '시작'; render(); }
     else if (a === 'updlater') { // 살짝 흐려진 뒤 사라진다
       const c = $('#updpop .updcard'); const off = () => { S.updHide = S.upd?.latest; render(); };
       if (c && !matchMedia('(prefers-reduced-motion: reduce)').matches) { c.classList.add('out'); setTimeout(off, 150); } else off();
@@ -776,6 +780,7 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => { const el = e.target; if (el.matches?.('[data-rtsel]')) { const ms = el.form.elements.model; if (ms) ms.innerHTML = modelOpts(el.value); renderSB(); return; } if (el.dataset?.attin) { await addImages(el.dataset.attin, el.files); el.value = ''; return; } if (el.dataset.act === 'consent') { await api('/api/learn/consent', { method: 'POST', body: { on: el.checked } }); await load(); } });
 document.addEventListener('input', (e) => { const el = e.target; if (el.dataset.dirq) { clearTimeout(dirTimer); const w = el.dataset.dirq, v = el.value; dirTimer = setTimeout(() => loadDirs(w, v), 180); } });
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && S.updAsk) { e.preventDefault(); S.updAsk = false; render(); return; }
   if (e.key === 'Escape' && (S.introOpen || (S.st && S.st.me && !S.st.introSeen)) && $('.modal .intro')) { e.preventDefault(); closeIntro().then(render); return; }
   if (e.target.dataset?.dirq && e.key === 'Enter') { e.preventDefault(); const first = document.querySelector(`[data-dirlist="${e.target.dataset.dirq}"] .dirrow:nth-child(2)`); if (first) first.click(); return; }
   if (e.target.matches('[data-form=send] textarea, [data-form=psend] textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.target.form.requestSubmit(); }

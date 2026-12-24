@@ -455,3 +455,6 @@ button.ver:disabled{cursor:default;text-decoration:none}
 [data-theme=dark] :is(.ctxchip.warn,.mk.redo){color:var(--wait)}
 [data-theme=dark] .ctxchip.hot{color:var(--late)}
 [data-theme=dark] .mk.good{color:var(--work)}
+/* 업데이트 전 안내 */
+.updask{display:flex;flex-direction:column;gap:10px;font-size:14px;color:var(--ink2)}.updask b{color:var(--ink)}.updask .uc-sub{display:block;color:var(--ink3)}
+.updask .acts{margin-top:4px;justify-content:flex-end}
