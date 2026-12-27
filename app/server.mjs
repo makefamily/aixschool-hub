@@ -1000,16 +1000,19 @@ const json = (res, code, o) => { res.writeHead(code, { 'content-type': MIME['.js
 const BODY_MAX = 100 << 20;
 const body = (req) => new Promise((r, no) => { let s = '', n = 0, over = false; req.setEncoding('utf8'); req.on('data', (d) => { if (over) return; n += Buffer.byteLength(d); if (n > BODY_MAX) { over = true; s = ''; no(new Error('보낸 내용이 너무 커요. 사진 수를 줄여 주세요')); return req.resume(); } s += d; }); req.on('end', () => { if (over) return; try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
 const rawBody = (req, max) => new Promise((ok, no) => { const a = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > max) { no(new Error('한 번에 3분까지 말할 수 있어요')); a.length = 0; req.resume(); return; } a.push(d); }); req.on('end', () => ok(Buffer.concat(a))); req.on('error', no); });
-// 가벼운 AI에게 짧은 글 한 번만 묻는다(도구 없음). 로그인된 쪽을 쓰고, 안 되거나 20초를 넘기면 빈 글
-function quickAsk(ask) {
+// 가벼운 AI에게 짧은 글 한 번만 묻는다(도구 없음). 로그인된 쪽부터 쓰고, 그쪽이 실패하면(로그인됨으로 보여도 막상 끊긴 경우가 있다) 다른 쪽에 묻는다. 합쳐서 20초를 넘기면 빈 글
+async function quickAsk(ask) {
+  const until = Date.now() + 20_000, runs = [];
+  if (authCache?.claude) runs.push(() => { const c = cliSpawnArgs(claudeCommand(), ['-p', '--model', 'haiku', '--tools', '', '--setting-sources', '']); return spawn(c.cmd, c.args, { cwd: hubHome(), shell: c.shell, detached: GROUP, windowsHide: true }); });
+  if (hubCodexReady()) runs.push(() => { const [bin, pre] = codexCommand(); return spawn(bin, [...pre, 'exec', '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-'], { cwd: hubHome(), env: codexEnv(), detached: GROUP, windowsHide: true }); });
+  for (const run of runs) { const left = until - Date.now(); if (left < 1000) break; const out = await askOnce(run, ask, left); if (out.trim()) return out; }
+  return '';
+}
+function askOnce(run, ask, ms) {
   return new Promise((resolve) => {
     let p, out = '', over = false; const end = (v) => { if (over) return; over = true; clearTimeout(t); resolve(v); };
-    const t = setTimeout(() => { try { killTree(p); } catch {} end(''); }, 20_000);
-    try {
-      if (authCache?.claude) { const c = cliSpawnArgs(claudeCommand(), ['-p', '--model', 'haiku', '--tools', '', '--setting-sources', '']); p = spawn(c.cmd, c.args, { cwd: hubHome(), shell: c.shell, detached: GROUP, windowsHide: true }); }
-      else if (hubCodexReady()) { const [bin, pre] = codexCommand(); p = spawn(bin, [...pre, 'exec', '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-'], { cwd: hubHome(), env: codexEnv(), detached: GROUP, windowsHide: true }); }
-      else return end('');
-    } catch { return end(''); }
+    const t = setTimeout(() => { try { killTree(p); } catch {} end(''); }, ms);
+    try { p = run(); } catch { return end(''); }
     p.stdout.setEncoding('utf8'); p.stdout.on('data', (d) => { out += d; }); p.stderr.resume();
     p.on('error', () => end('')); p.on('close', (c) => end(c === 0 ? out : ''));
     p.stdin.on('error', () => {}); p.stdin.end(ask, 'utf8');
