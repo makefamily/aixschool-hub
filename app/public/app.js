@@ -6,7 +6,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ic = (id, cls = '') => `<svg class="i ${cls}"><use href="#${id}"/></svg>`;
 const api = async (url, opt = {}) => { const r = await fetch(url, { headers: { 'content-type': 'application/json' }, ...opt, body: opt.body ? JSON.stringify(opt.body) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.msg || `오류 ${r.status}`); return j; };
-const S = { st: null, view: 'today', taskId: null, task: null, files: [], sideTab: 'preview', previewSrc: '', mdText: null, usage: null, q: '', res: [], setTab: 'ai', scan: null, scanBusy: false, pane: 'list', learnBusy: false, pending: [], rules: null, auth: null, dir: {}, staff: null, skills: null, prefill: null, my: null, conns: null, oss: null, login: {}, split: false, splitIds: [], splitTasks: {}, att: {} };
+const S = { st: null, view: 'today', taskId: null, task: null, files: [], sideTab: 'preview', previewSrc: '', mdText: null, usage: null, q: '', res: [], setTab: 'ai', scan: null, scanBusy: false, pane: 'list', learnBusy: false, pending: [], rules: null, auth: null, dir: {}, staff: null, skills: null, prefill: null, my: null, conns: null, oss: null, login: {}, split: false, splitIds: [], splitTasks: {}, att: {}, job: {} };
 try { const v = JSON.parse(localStorage.getItem('split') || 'null'); if (v) { S.split = !!v.on; S.splitIds = (v.ids || []).slice(0, 4); } } catch {}
 // 화면 색: 고른 값은 이 기기에만 남는다. 첫 그림 전에 칠하는 줄은 index.html에 있다
 const theme = () => { try { return localStorage.getItem('theme') || ''; } catch { return ''; } };
@@ -16,7 +16,7 @@ darkMq.addEventListener?.('change', paintTheme);
 function saveSplit() { try { localStorage.setItem('split', JSON.stringify({ on: S.split, ids: S.splitIds })); } catch {} }
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3600); }
 const ago = (iso) => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? '방금' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
-const stLabel = (s) => ({ working: ['work', '하는 중'], done: ['done', '끝남'], error: ['late', '오류'], idle: ['done', '새 작업'] }[s] || ['done', s]);
+const stLabel = (s) => ({ working: ['work', '하는 중'], done: ['done', '끝남'], error: ['late', '오류'], stopped: ['wait', '멈춤'], idle: ['done', '새 작업'] }[s] || ['done', s]);
 const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p;
 const rtName = (r) => (r === 'claude' ? 'Claude' : r === 'antigravity' ? 'Antigravity' : r === 'aside' ? 'Aside' : 'Codex');
 const modelOpts = (rt, sel = '') => ((S.models && S.models[rt]) || [{ id: '', label: 'Default' }]).map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
@@ -213,11 +213,13 @@ function md(src) {
 
 async function load() { S.st = await api('/api/state'); api('/api/my').then((m) => { S.my = m; if (S.view === 'today') render(); }).catch(() => {}); if (S.taskId) await openTask(S.taskId, true); render(); }
 async function loadUsage() { try { S.usage = await api('/api/usage'); renderSB(); } catch {} }
+const firstFile = (files, t) => { const said = t?.messages?.filter((m) => m.role === 'ai').at(-1)?.text || ''; const at = (f) => { const i = said.indexOf(base(f.name)); return i < 0 ? Infinity : i; };
+  for (const re of [/\.html?$/i, /\.(png|jpe?g|webp|gif|svg|pdf)$/i, /\.(md|txt)$/i]) { const L = files.filter((f) => re.test(f.name)); if (L.length) return L.reduce((a, f) => (at(f) < at(a) ? f : a)); } };
 async function openTask(id, quiet) {
   if (S.taskId !== id) S.markEdit = false;
   S.taskId = id; S.task = await api(`/api/tasks/${id}`);
   S.files = await api(`/api/tasks/${id}/files`).catch(() => []);
-  if (!S.previewSrc || !(S.previewSrc.startsWith(`/files/${id}/`) || S.previewSrc.startsWith(`/api/tasks/${id}/img/`))) { const h = S.files.find((f) => /\.html?$/i.test(f.name)) || S.files.find((f) => /\.(png|jpe?g|webp|gif|svg|pdf|md|txt)$/i.test(f.name)); setPreview(h ? fileUrl(h.name) : ''); }
+  if (!S.previewSrc || !(S.previewSrc.startsWith(`/files/${id}/`) || S.previewSrc.startsWith(`/api/tasks/${id}/img/`))) { const h = firstFile(S.files, S.task); setPreview(h ? fileUrl(h.name) : ''); }
   if (!quiet) { S.view = 'work'; S.pane = 'chat'; render(); }
 }
 // .md·.txt 결과물은 글자를 받아 그려서 보여 준다
@@ -289,12 +291,14 @@ function aiChoices() {
   const def = a ? (ok('codex') ? 'codex' : ok('claude') ? 'claude' : '') : 'codex';
   return { ok, def, none: a && !ok('codex') && !ok('claude') };
 }
+// 작업 이름을 비우면 우선 맡긴 말의 첫 줄을 붙이고, 곧 서버가 알맞은 이름으로 바꾼다
+const titleFrom = (s) => { const l = String(s || '').split('\n').map((x) => x.trim()).find(Boolean) || ''; const c = [...l]; return c.length > 30 ? c.slice(0, 30).join('').trim() + '…' : l; };
 function newTaskForm(where) {
   const ai = aiChoices(); const pf = S.prefill && S.prefill.where === where ? S.prefill : null;
   const opt = (k) => `<option value="${k}" ${ai.ok(k) ? '' : 'disabled'} ${ai.def === k ? 'selected' : ''}>${rtName(k)}${ai.ok(k) ? '' : ' (로그인 필요)'}</option>`;
   return `<form data-form="newtask" data-where="${where}" style="display:flex;flex-direction:column;gap:8px">
    ${ai.none ? `<div class="warnbox">Claude·Codex 둘 다 로그인이 필요해요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : !ai.ok('codex') ? `<div class="warnbox">Codex로 맡기려면 먼저 Codex 로그인을 해 주세요. <button type="button" class="linkbtn" data-act="settings" data-tab="ai">AI 로그인 열기</button></div>` : ''}
-   <div class="field"><input name="title" placeholder="작업 이름 (예: 4주차 수업 정리 덱)" value="${esc(pf?.title || '')}" required></div>
+   <div class="field"><input name="title" placeholder="제목은 비워 두셔도 돼요. 시키면 알아서 붙어요" aria-label="작업 이름" value="${esc(pf?.title || '')}"></div>
    ${attStrip('new-' + where)}<div class="field area"><textarea name="text" rows="4" placeholder="총괄 비서에게 평소 말하듯 적어 주세요. 예) 이 메모로 블로그 글이랑 스레드 2편, 카드뉴스 5장 만들어줘 · 모르는 화면은 캡처해서 붙여 넣어도 돼요">${esc(pf?.text || '')}</textarea></div>
    ${recHtml(where)}
    ${dirPicker(where)}
@@ -359,7 +363,7 @@ function workView() {
   const groups = S.byFolder ? projectGroups(list) : dateGroups(list);
   const delMenu = (t) => `<div class="rdm" role="group" aria-label="${esc(t.title)} 지우기"><div class="acts"><button class="btn" data-act="delete" data-id="${t.id}">목록에서 지우기</button><button class="btn" data-act="delete" data-id="${t.id}" data-data="1">데이터까지 지우기</button><button class="btn" data-act="rowdel" data-id="">그만두기</button></div><p class="crumb">목록에서 지우기는 AI가 만든 파일을 남겨요. 데이터까지 지우면 대화 기록과 ${t.picked ? '붙인 사진을 지워요. 내가 고른 폴더의 파일은 남아요.' : 'AI가 만든 파일까지 지워요.'}</p></div>`;
   const row = (t) => `<div class="rw">${rowBtn(t)}${t.status === 'working' ? '' : `<button class="rdel" data-act="rowdel" data-id="${t.id}" title="지우기" aria-label="${esc(t.title)} 지우기" aria-expanded="${S.rowDel === t.id}">${X_SVG}</button>`}${S.rowDel === t.id ? delMenu(t) : ''}</div>`;
-  const rowBtn = (t) => `<button class="row ${(S.split ? S.splitIds.includes(t.id) : t.id === S.taskId) ? 'on' : ''}" data-act="open" data-id="${t.id}"><span class="dot ${t.status === 'working' ? 'work' : t.status === 'error' ? 'err' : 'idle'}" style="margin-top:8px"></span><div style="min-width:0"><div class="t">${esc(t.title)}</div><div class="m">${rtName(t.runtime)} · ${ago(t.updated)}${t.mark ? ` · <span class="mk ${t.mark.mark}">${MARKS[t.mark.mark]}</span>` : ''}</div></div></button>`;
+  const rowBtn = (t) => `<button class="row ${(S.split ? S.splitIds.includes(t.id) : t.id === S.taskId) ? 'on' : ''}" data-act="open" data-id="${t.id}"><span class="dot ${t.status === 'working' ? 'work' : t.status === 'error' ? 'err' : t.status === 'stopped' ? 'wait' : 'idle'}" style="margin-top:8px"></span><div style="min-width:0"><div class="t">${esc(t.title)}</div><div class="m">${rtName(t.runtime)} · ${ago(t.updated)}${t.mark ? ` · <span class="mk ${t.mark.mark}">${MARKS[t.mark.mark]}</span>` : ''}</div></div></button>`;
   const rail = `<div class="rail"><div class="lbl" style="display:flex;align-items:center">내 작업<span class="sp" style="flex:1"></span><button class="btn ${S.split ? 'dark' : ''}" data-act="split" title="대화 여러 개를 한 화면에 나란히 봐요">${ic('layers', 's')}${S.split ? '나란히 보기 끄기' : '나란히 보기'}</button></div>${S.split ? '<p class="crumb" style="margin:-4px 0 0">작업을 누르면 오른쪽 칸에 들어가요. 최대 4개까지요.</p>' : ''}${searchBox()}
    <details ${list.length ? '' : 'open'}><summary class="lbl" style="cursor:pointer">${ic('plus', 's')}새 작업</summary>${newTaskForm('work')}</details>
    ${list.length ? `<div class="seg2" role="group" aria-label="목록 보기"><button class="${S.byFolder ? 'on' : ''}" data-act="byfolder" data-v="1" aria-pressed="${!!S.byFolder}">프로젝트별</button><button class="${S.byFolder ? '' : 'on'}" data-act="byfolder" data-v="0" aria-pressed="${!S.byFolder}">날짜순</button></div>` : ''}
@@ -374,7 +378,7 @@ function splitHtml() {
   const pane = (id) => {
     const t = S.splitTasks[id]; if (!t) { if (!(S.splitLoading ||= new Set()).has(id)) { S.splitLoading.add(id); loadSplit(id).then(() => { S.splitLoading.delete(id); render(); }); } return `<div class="spl"><p class="empty" style="padding:16px">불러오는 중…</p></div>`; }
     const busy = t.status === 'working';
-    return `<div class="spl" data-id="${id}"><div class="th"><button class="btn mob-only" data-act="pane" data-p="list" aria-label="목록으로">${ic('back', 's')}</button><span class="dot ${busy ? 'work' : t.status === 'error' ? 'err' : 'idle'}"></span><h3 title="${esc(t.title)}">${esc(t.title)}</h3>${rtChip(t)}${ctxChip(t)}${busy ? '<span class="st work">AI가 일하는 중</span>' : ''}<span class="sp"></span><button class="btn" data-act="splone" data-id="${id}" title="이 대화만 크게 보기">${ic('eye', 's')}</button><button class="btn" data-act="splx" data-id="${id}" title="이 칸 닫기" aria-label="이 칸 닫기">×</button></div>
+    return `<div class="spl" data-id="${id}"><div class="th"><button class="btn mob-only" data-act="pane" data-p="list" aria-label="목록으로">${ic('back', 's')}</button><span class="dot ${busy ? 'work' : t.status === 'error' ? 'err' : t.status === 'stopped' ? 'wait' : 'idle'}"></span><h3 title="${esc(t.title)}">${esc(t.title)}</h3>${rtChip(t)}${ctxChip(t)}${busy ? '<span class="st work">AI가 일하는 중</span>' : ''}<span class="sp"></span><button class="btn" data-act="splone" data-id="${id}" title="이 대화만 크게 보기">${ic('eye', 's')}</button><button class="btn" data-act="splx" data-id="${id}" title="이 칸 닫기" aria-label="이 칸 닫기">×</button></div>
      <div class="chat" data-chat="${id}">${chatHtml(t) || '<p class="empty">아직 대화가 없어요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
      <div class="comp">${queueHtml(t)}<form class="box" data-form="psend" data-id="${id}">${attStrip('p-' + id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요' : '이어서 할 말 · Enter로 보내기'}"></textarea><div class="ctl">${attBtn('p-' + id)}<span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="pstop" data-id="${id}">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
   };
@@ -446,13 +450,15 @@ function taskMain() {
   const t = S.task; const busy = t.status === 'working'; const pct = ctxPct(t);
   const band = pct != null && pct >= 50 && !t.continuedTo && !t.ctxDismissed && !busy ? `<div class="ctxband"><div><b>대화가 길어졌어요.</b> 더 길어지면 앞 내용을 흐리게 기억해요. 새 대화로 이어가면 지금 AI가 정리 카드를 쓰고, 같은 폴더의 새 대화가 그 카드부터 시작해요.</div><div class="acts" style="margin:0"><button class="btn dark" data-act="ctxgo">새 대화로 이어가기</button><button class="btn" data-act="ctxno">나중에</button></div></div>`
     : t.continuedTo ? `<div class="ctxband done"><div>이 대화는 새 대화로 이어졌어요.</div><button class="btn" data-act="open" data-id="${t.continuedTo}">이어진 대화 열기</button></div>` : '';
+  // 넘기기는 찬 정도와 상관없이 언제든 할 수 있게 말 적는 칸 옆에 둔다(50%부터는 위 안내 띠가 대신 보여 준다)
+  const goNew = t.thread_id && !busy && !t.continuedTo && !band && !(t.queue || []).length ? `<button type="button" class="btn" data-act="ctxgo" title="지금 AI가 정리 카드를 쓰고, 같은 폴더의 새 대화가 그 카드부터 시작해요">${ic('handoff', 's')}새 대화로 이어가기</button>` : '';
   return `<div class="mainc"><div class="th"><button class="btn mob-only" data-act="pane" data-p="list" aria-label="목록으로">${ic('back', 's')}</button><span class="dot ${busy ? 'work' : 'idle'}"></span><h3>${esc(t.title)}</h3>${rtChip(t)}${ctxChip(t)}${t.schedule?.on ? `<button type="button" class="chip mchip" data-act="stab" data-t="info" title="예약해서 보내기 켜짐">예약 ${esc(schedLabel(t.schedule))}</button>` : ''}<span class="sp"></span>
    <button class="btn" data-act="reveal" data-what="folder" title="${esc(t.cwd)}">${ic('folder', 's')}폴더 열기</button><button class="btn" data-act="reveal" data-what="terminal" title="터미널 열기" aria-label="터미널 열기">${ic('term', 's')}터미널 열기</button>
    <button class="btn mob-only" data-act="pane" data-p="side" aria-label="미리보기">${ic('eye', 's')}</button></div>${band}
    <div class="chat" id="chat">${chatHtml(t) || '<p class="empty">아래에 맡길 일을 적어 주세요. 허브에 있는 AI 직원(스킬)을 AI가 알아서 불러 써요.</p>'}${busy ? '<div class="typing">AI가 일하는 중이에요…</div>' : ''}</div>
    ${markBar(t)}
    <div class="comp">${queueHtml(t)}<form class="box" data-form="send" data-id="${t.id}">${attStrip('send-' + t.id)}<textarea name="text" aria-label="메시지" placeholder="${busy ? '일하는 중에도 보낼 수 있어요 · 지금 일이 끝나면 이어서 해요' : '이어서 할 말 · Enter로 보내기, Shift+Enter 줄바꿈 · 캡처는 붙여 넣기'}"></textarea>
-   <div class="ctl">${attBtn('send-' + t.id)}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
+   <div class="ctl">${attBtn('send-' + t.id)}<span class="crumb">${t.picked ? esc(base(t.cwd)) + ' 폴더에서 작업' : ''}</span><span class="sp"></span>${goNew}${busy ? `<button type="button" class="btn" data-act="stop">${ic('stop', 's')}멈추기</button>` : ''}<button class="send" aria-label="보내기">${ic('up')}</button></div></form></div></div>`;
 }
 function sidePanel() {
   const t = S.task; let pane = '';
@@ -473,7 +479,9 @@ function sidePanel() {
 // ── AI 직원 ──
 function staffView() {
   const st = S.staff; if (!st) return '<div class="page"><p class="empty">불러오는 중…</p></div>';
-  const card = (s) => `<div class="card staff"><h4>${esc(s.name)}</h4><p>${esc(s.role)}</p>${s.example ? `<p class="q">이렇게 말해 보세요 · “${esc(s.example)}”</p>` : ''}${s.needs || (s.with || []).length ? `<details class="more"><summary>자세히</summary>${s.needs ? `<p class="crumb">필요한 것: ${esc(s.needs)}</p>` : ''}${(s.with || []).length ? `<p class="crumb">함께 쓰는 스킬: ${esc(s.with.join(', '))}</p>` : ''}</details>` : ''}<div class="acts"><button class="btn" data-act="hire" data-name="${esc(s.name)}">이 직원에게 맡기기</button></div></div>`;
+  // 직원 카드: 칸 4개(스킬, 같이 쓰는 스킬, 필요한 것, 맡길 일). 맡길 일은 적던 글이 화면을 다시 그려도 남는다
+  const cell = (k, v, none, c = '') => `<div class="cell${v ? '' : ' none'}${c}"><b>${k}</b><span>${esc(v || none)}</span></div>`;
+  const card = (s) => `<div class="card staff"><h4>${esc(s.name)}</h4><p>${esc(s.role)}</p><form data-form="job" data-id="${esc(s.name)}" class="cells">${cell('스킬', s.skill, '아직 없어요')}${cell('같이 쓰는 스킬', (s.with || []).join(', '), '혼자 해요')}${cell('필요한 것', s.needs, '바로 쓸 수 있어요', ' wide')}<label class="cell job"><b>맡길 일</b><textarea name="job" rows="3" placeholder="${esc(`${s.example ? `예) ${s.example}` : '평소 말하듯 적어 주세요'}\n닮았으면 하는 것 · 이번에 할 데까지 · 지금은 뺄 것`)}">${esc(S.job[s.name] || '')}</textarea></label></form><div class="acts"><button class="btn" data-act="hire" data-name="${esc(s.name)}">한 번 시켜 보기</button></div></div>`;
   const chief = (st.staff || []).find((s) => s.chief);
   const main = (st.staff || []).filter((s) => !s.helper && !s.chief); const helpers = (st.staff || []).filter((s) => s.helper);
   const teams = [...new Set(main.map((s) => s.team || ''))];
@@ -628,7 +636,7 @@ function mtab() { const b = (v, icon, n) => `<button class="${S.view === v ? 'on
 // 입력칸까지 가는 길에 있는 상자는 그대로 두고 그 앞뒤만 새것으로 바꾼다.
 function paint(html) {
   const root = $('#root'); const act = document.activeElement;
-  const ta = act?.matches?.('[data-form=send] textarea, [data-form=psend] textarea') || (!S.prefill && act?.matches?.('[data-form=newtask] textarea')) ? act : $('[data-form=send] textarea'); const f = ta?.form;
+  const ta = act?.matches?.('[data-form=send] textarea, [data-form=psend] textarea, [data-form=job] textarea') || (!S.prefill && act?.matches?.('[data-form=newtask] textarea')) ? act : $('[data-form=send] textarea'); const f = ta?.form;
   if (f && root.contains(f)) {
     const tpl = document.createElement('template'); tpl.innerHTML = html;
     const next = tpl.content.querySelector(`[data-form=${f.dataset.form}]${f.dataset.where ? `[data-where="${f.dataset.where}"]` : `[data-id="${f.dataset.id}"]`} textarea`);
@@ -759,7 +767,7 @@ document.addEventListener('click', async (e) => {
     else if (a === 'projfold') { const k = b.dataset.k; if (!S.projClosed.delete(k)) S.projClosed.add(k); saveClosed(); render(); }
     else if (a === 'markedit') { S.markEdit = true; render(); }
     else if (a === 'makestaff') { S.view = 'today'; S.prefill = { where: 'today', title: '새 직원 만들기', text: '내 일에 맞는 AI 직원을 하나 만들고 싶어.\n맡기고 싶은 일: (여기에 적기)\n주로 넣어 줄 것: (메모, 사진, 엑셀 등)\n받고 싶은 결과: (글, 이미지, 표 등)' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); const i = ta.value.indexOf('('); if (i > 0) ta.setSelectionRange(i, ta.value.indexOf(')', i) + 1); } }, 30); }
-    else if (a === 'hire') { const s = (S.staff?.staff || []).find((x) => x.name === b.dataset.name); S.view = 'today'; S.prefill = { where: 'today', title: s ? `${s.name} · ${s.example}`.slice(0, 40) : '', text: s ? `${s.name}에게 맡길게. ${s.example}` : '' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); ta.select(); } }, 30); }
+    else if (a === 'hire') { if (!S.dir.today?.path && S.task?.picked && S.task.cwd) S.dir.today = { path: S.task.cwd }; const s = (S.staff?.staff || []).find((x) => x.name === b.dataset.name); S.view = 'today'; const job = (S.job[b.dataset.name] || '').trim(); delete S.job[b.dataset.name]; S.prefill = { where: 'today', title: '', text: s ? `${s.name}에게 맡길게. ${job || s.example || ''}` : '' }; render(); setTimeout(() => { const ta = $('[data-form=newtask][data-where=today] textarea'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } }, 30); }
     else if (a === 'myinterview') { const r = await api('/api/my/interview', { method: 'POST' }); await load(); await openTask(r.task); }
     else if (a === 'myreveal') { const r = await api('/api/my/reveal', { method: 'POST' }); if (!r.ok) toast(r.msg || '열지 못했어요'); }
     else if (a === 'connhelp') { const r = await api('/api/connections/help', { method: 'POST', body: { id: b.dataset.id } }); await load(); await openTask(r.task); }
@@ -785,6 +793,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.dataset?.dirq && e.key === 'Enter') { e.preventDefault(); const first = document.querySelector(`[data-dirlist="${e.target.dataset.dirq}"] .dirrow:nth-child(2)`); if (first) first.click(); return; }
   if (e.target.matches('[data-form=send] textarea, [data-form=psend] textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.target.form.requestSubmit(); }
 });
+document.addEventListener('input', (e) => { if (e.target.matches('[data-form=job] textarea')) S.job[e.target.form.dataset.id] = e.target.value; });
 // 캡처 붙여 넣기(Ctrl+V / Cmd+V)와 끌어 놓기: 사진만 첨부로 받고, 글은 평소처럼 붙는다
 document.addEventListener('paste', (e) => {
   const f = e.target.closest?.('form[data-form=send], form[data-form=psend], form[data-form=newtask]'); if (!f || !e.clipboardData) return;
@@ -810,7 +819,7 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault(); const f = e.target; const d = Object.fromEntries(new FormData(f)); const k = f.dataset.form;
   try {
     if (k === 'search') { S.q = d.q; S.res = d.q ? await api(`/api/search?q=${encodeURIComponent(d.q)}`) : []; render(); }
-    else if (k === 'newtask') { if (!d.runtime) return toast('먼저 설정 › AI 로그인에서 로그인해 주세요'); if (S.attBusy) return toast('사진을 준비하는 중이에요. 잠깐 뒤 맡겨 주세요'); const ak = attKey(f); const images = (S.att[ak] || []).map((x) => x.data); const t = await api('/api/tasks', { method: 'POST', body: { ...d, images } }); delete S.att[ak]; f.reset(); S.dir[f.dataset.where] = {}; await load(); await openTask(t.id); }
+    else if (k === 'newtask') { if (!d.runtime) return toast('먼저 설정 › AI 로그인에서 로그인해 주세요'); if (S.attBusy) return toast('사진을 준비하는 중이에요. 잠깐 뒤 맡겨 주세요'); const ak = attKey(f); const images = (S.att[ak] || []).map((x) => x.data); const title = d.title.trim() || titleFrom(d.text) || (images.length ? '사진 보고 답하기' : ''); if (!title) { f.elements.text.focus(); return toast('맡길 일을 적어 주세요'); } const t = await api('/api/tasks', { method: 'POST', body: { ...d, title, images, autoTitle: !d.title.trim() } }); delete S.att[ak]; f.reset(); S.dir[f.dataset.where] = { path: d.cwd || '' }; await load(); await openTask(t.id); }
     else if (k === 'psend' || k === 'send') {
       if (S.attBusy) return toast('사진을 준비하는 중이에요. 잠깐 뒤 보내 주세요');
       const ak = attKey(f); const att = S.att[ak] || []; const images = att.map((x) => x.data); if (!d.text.trim() && !images.length) return;
@@ -858,7 +867,7 @@ es.onmessage = async (m) => {
   if (ev.type === 'queue') { let hit = false; for (const t of [S.task, S.splitTasks[ev.task]]) if (t && t.id === ev.task) { t.queue = ev.queue; t.queueHeld = ev.held; hit = true; } if (hit && S.view === 'work') render(); }
   if (ev.type === 'status' && S.split && S.splitTasks[ev.task]) await loadSplit(ev.task);
   if (ev.type === 'msg' && ev.task === S.taskId && S.task) { S.task.messages.push(ev.msg); if (ev.msg.kind === 'file' || ev.msg.text?.startsWith('파일')) S.files = await api(`/api/tasks/${S.taskId}/files`); render(); }
-  if (ev.type === 'status') { await load(); if (ev.task === S.taskId && ev.status !== 'working') { S.files = await api(`/api/tasks/${S.taskId}/files`); const h = S.files.find((f) => /\.html?$/i.test(f.name)); if (h && !S.previewSrc) await setPreview(fileUrl(h.name)); render(); loadUsage(); } }
+  if (ev.type === 'status') { await load(); if (ev.task === S.taskId && ev.status !== 'working') { S.files = await api(`/api/tasks/${S.taskId}/files`); const h = firstFile(S.files, S.task); if (h && !S.previewSrc) await setPreview(fileUrl(h.name)); render(); loadUsage(); } }
   if (ev.type === 'update') {
     if (ev.step === 'fail') { if (S.upd) { S.upd.updating = null; S.upd.waiting = false; } render(); toast(`업데이트하지 못했어요. ${ev.msg || ''}`); }
     else if (ev.step === 'restart') { if (S.upd) S.upd.updating = '다시 켜는 중'; render(); waitRestart(ev.version); }
@@ -868,6 +877,7 @@ es.onmessage = async (m) => {
   if (ev.type === 'login') { const done = ev.login?.state === 'done'; S.login[ev.who] = done ? null : ev.login; if (done) toast('로그인됐어요'); if (S.view === 'settings' && S.setTab === 'ai') { const f = document.activeElement?.form?.dataset?.form === 'authcode'; const v = $('[data-form=authcode] input')?.value; render(); const i = $('[data-form=authcode] input'); if (i && v) { i.value = v; if (f) i.focus(); } } }
   if (ev.type === 'auth') { api('/api/models').then((m) => { S.models = m; }).catch(() => {}); if (S.st) { S.st.auth = { codex: ev.codex, claude: ev.claude, antigravity: ev.antigravity }; if (S.view === 'settings' && S.setTab === 'ai') { try { S.auth = await api('/api/auth'); syncLogin(); } catch {} } else S.auth = null; render(); } } // 화면을 비우지 않고 새 상태로 바꾼다
   if (ev.type === 'phone' && !S.st?.remote) { if (ev.paired) { S.qr = null; toast(`${ev.paired}이 연결됐어요`); } if (S.view === 'settings' && S.setTab === 'phone') { S.phone = await api('/api/phone'); render(); } }
+  if (ev.type === 'title') { for (const t of [...S.st.tasks, S.task, S.splitTasks[ev.task]]) if (t?.id === ev.task) t.title = ev.title; render(); }
   if (ev.type === 'usage') loadUsage();
   if (ev.type === 'learn') { S.learnBusy = false; S.pending = await api('/api/learn/pending'); await load(); toast(ev.ok ? `점검 끝 · 대화 ${ev.files}개에서 후보 ${ev.candidates}개` : '점검하지 못했어요. 잠시 뒤 다시 눌러 주세요'); }
   if (ev.type === 'continued') { await load(); if (ev.ok && ev.task === S.taskId) { await openTask(ev.to); toast('새 대화로 이어갔어요'); } else if (!ev.ok) toast('정리 카드를 못 받았어요. 다시 눌러 주세요'); }

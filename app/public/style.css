@@ -227,7 +227,7 @@ details.steps .log{margin-top:6px}
 .warnbox{white-space:normal}.warnbox .linkbtn{display:inline-flex;color:var(--accent);padding:0 0 0 4px}
 details.why{margin-top:6px;font-size:12px;color:var(--ink3)}details.why summary{cursor:pointer}
 details.card>summary{cursor:pointer;list-style-position:inside}
-.staffgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.staffgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
 .card.staff p{font-size:14px;color:var(--ink2)}.card.staff .q{font-size:13px;color:var(--ink3);margin-top:6px}
 .teamhead{font-size:13px;font-weight:600;color:var(--ink2);margin:20px 0 8px}
 .skrow{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line2);cursor:pointer}.skrow:first-of-type{border-top:0}
@@ -368,6 +368,11 @@ details.more{margin-top:6px}details.more>summary{min-height:24px;padding:2px 0;f
 /* 직원 카드: 버튼은 카드마다 같은 줄(맨 아래)에 */
 .card.staff{display:flex;flex-direction:column}
 .card.staff>.acts{margin-top:auto;padding-top:12px}
+.cells{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.cell{display:flex;flex-direction:column;gap:2px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-ctl);background:var(--bg);font-size:13px;line-height:1.45}
+.cell b{font-size:12px;font-weight:500;color:var(--ink3)}.cell span{color:var(--ink);overflow-wrap:anywhere}.cell.none span{color:var(--ink3)}
+.cell.wide,.cell.job{grid-column:1/-1}.cell.job{background:var(--card)}.cell.job:focus-within{border-color:var(--accent-line);box-shadow:0 0 0 3px var(--accent-soft)}
+.cell textarea{border:0;outline:0;background:none;resize:vertical;min-height:60px;line-height:1.5;color:var(--ink)}
 /* 유입·전환 묶음 */
 .stagehead{margin:28px 0 12px}.stagehead h3{font-size:17px;font-weight:600;color:var(--ink)}.stagehead h3 .num{font-size:13px;color:var(--ink3);font-weight:500;margin-left:4px}
 .stagehead p{font-size:13px;color:var(--ink3);margin-top:4px}
