@@ -1124,6 +1124,8 @@ async function phoneGate(req, res, p) {
   const no = (code, t) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(t); return true; };
   if (p === '/pair/ping' && req.method === 'GET') { res.end(BOOT); return true; }
   if (!remoteHosts().has(String(req.headers.host || '').toLowerCase())) return no(403, '허브 화면에서만 쓸 수 있어요');
+  // 홈 화면 로고: 폰이 쿠키 없이 받아 가기도 해서 등록 전에도 이 그림 두 개만 내준다
+  if (/^\/static\/icon-(180|192)\.png$/.test(p) && req.method === 'GET') { serveFile(res, path.join(REPO, 'app', 'public', path.basename(p))); return true; }
   const m = p.match(/^\/files\/([\w-]+)\/~([\w-]{32})\/(.+)$/);
   if (m && req.method === 'GET') { if (!same(m[2], fileKey(m[1]))) return no(403, '허브에서 다시 열어 주세요'); sendTaskFile(res, m[1], m[3], true); return true; }
   res.setHeader('content-security-policy', "frame-ancestors 'self'");
